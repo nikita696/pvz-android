@@ -5,6 +5,7 @@ import {
   calculateTotalDue,
   getDayNoteByDate,
   getEmployeeFirstShiftDate,
+  getEmployeeMonthShiftCounts,
   getEmployeeWorkedShiftCount,
   getLatestPaymentDate,
   getShiftCountByDate,
@@ -12,6 +13,17 @@ import {
   hasShift,
 } from './calculations';
 import type { AppState } from './types';
+
+// Переписано по разделу 4 плана docs/payroll-fix-plan-2026-11-27.md:
+// целевая модель — книга «начислено − выплачено − удержано» за весь период
+// ≤ cutoff, знаковое сальдо (balance/credit), доля смены 1/N по различным
+// сотрудникам со сменой на дату независимо от active, счётчики — по
+// уникальным парам (сотрудник, дата).
+// На общей фикстуре ниже (cutoff 2026-05-11): accrued 8750 ₽ (смена
+// 2026-05-02 — вдвоём с архивным напарником, доля 0.5), paid 1700 ₽,
+// deductions 300 ₽, due = 6750 ₽.
+// Снапшот 21.09 из этого файла убран: он переехал в
+// payroll-snapshot.characterization.test.ts как характеризация, не эталон.
 
 const state: AppState = {
   location: { id: 'main', name: 'Основной пункт' },
@@ -96,16 +108,21 @@ const state: AppState = {
 };
 
 describe('payroll calculators', () => {
-  it('calculates the unpaid balance from the latest payout through the cutoff date', () => {
+  it('calculates the ledger balance over the whole period through the cutoff date', () => {
     const salary = calculateSalary(state, state.employees[0], '2026-05', '2026-05-11');
 
+    // Дата последнего платежа остаётся информационной, период она не закрывает.
     expect(getLatestPaymentDate(state, 'emp-1', '2026-05-11')).toBe('2026-05-10');
-    expect(salary.workedShifts).toBe(1);
-    expect(salary.accrued).toBe(2500);
-    expect(salary.paid).toBe(0);
+    // Смены ≤ cutoff: 04-30 (1), 05-02 (0.5 — вдвоём с архивным), 05-03 (1), 05-11 (1).
+    expect(salary.workedShifts).toBe(3.5);
+    expect(salary.accrued).toBe(8750);
+    // Все платежи ≤ cutoff, включая «прошлую выплату» 700 ₽ от 2026-04-10.
+    expect(salary.paid).toBe(1700);
     expect(salary.deductions).toBe(300);
-    expect(salary.paidAndDeductions).toBe(300);
-    expect(salary.due).toBe(2200);
+    expect(salary.paidAndDeductions).toBe(2000);
+    expect(salary.balance).toBe(6750);
+    expect(salary.credit).toBe(0);
+    expect(salary.due).toBe(6750);
   });
 
   it('keeps payroll independent from the selected calendar month', () => {
@@ -115,7 +132,7 @@ describe('payroll calculators', () => {
     expect(aprilSalary).toEqual(maySalary);
   });
 
-  it('uses the rate that was effective on each unpaid shift date', () => {
+  it('uses the rate that was effective on each shift date', () => {
     const employee = {
       ...state.employees[0],
       weekdayRate: 3000,
@@ -126,21 +143,26 @@ describe('payroll calculators', () => {
       ],
     };
 
+    // Изолированная фикстура без чекпоинта: книга считает все смены ≤ cutoff.
+    // 2026-05-02 (сб) — старая выходная ставка 2500 ₽;
+    // 2026-05-03 (вс) — новая выходная ставка 3200 ₽.
     const historicalState: AppState = {
       ...state,
-      employees: [employee, ...state.employees.slice(1)],
-      // The checkpoint excludes earlier shifts so this test isolates rate history.
-      payments: [
-        { id: 'rate-checkpoint', employeeId: employee.id, amount: 0, paidAt: '2026-05-01', kind: 'payment', comment: 'checkpoint' },
+      employees: [employee],
+      shifts: [
+        { id: 'rate-before', employeeId: employee.id, date: '2026-05-02' },
+        { id: 'rate-after', employeeId: employee.id, date: '2026-05-03' },
       ],
+      payments: [],
     };
 
     expect(calculateSalary(historicalState, employee, '2026-05', '2026-05-03').accrued).toBe(
       2500 + 3200,
     );
+    expect(calculateSalary(historicalState, employee, '2026-05', '2026-05-03').accrued).toBe(5700);
   });
 
-  it('splits a double shift into half a shift and half pay for each active employee', () => {
+  it('splits a double shift into half a shift and half pay for each employee on that date', () => {
     const secondEmployee = {
       ...state.employees[0],
       id: 'emp-2',
@@ -157,11 +179,12 @@ describe('payroll calculators', () => {
     };
 
     expect(getShiftFraction(doubleShiftState, doubleShiftState.shifts[2])).toBe(0.5);
+    // Доля по факту: 05-02 — 0.5 (архивный напарник считается), 05-11 — 0.5.
     expect(
       getEmployeeMonthShiftCounts(doubleShiftState, 'emp-1', '2026-05', '2026-05-11'),
     ).toEqual({
-      total: 3.5,
-      worked: 2.5,
+      total: 3,
+      worked: 2,
     });
 
     const salary = calculateSalary(
@@ -171,11 +194,13 @@ describe('payroll calculators', () => {
       '2026-05-11',
     );
 
-    expect(salary.workedShifts).toBe(0.5);
-    expect(salary.accrued).toBe(1250);
+    // Книга по всем сменам ≤ cutoff: 2500 + 1250 + 2500 + 1250 = 7500 ₽.
+    expect(salary.workedShifts).toBe(3);
+    expect(salary.accrued).toBe(7500);
+    expect(salary.due).toBe(5500);
   });
 
-  it('starts a new payroll period after the latest payout date', () => {
+  it('carries an overpayment forward as credit instead of starting a new payroll period', () => {
     const nikita = {
       ...state.employees[0],
       id: 'nikita',
@@ -224,78 +249,18 @@ describe('payroll calculators', () => {
     const salary = calculateSalary(septemberState, nikita, '2026-09', '2026-09-21');
 
     expect(getLatestPaymentDate(septemberState, 'nikita', '2026-09-21')).toBe('2026-09-20');
-    expect(salary.workedShifts).toBe(1);
-    expect(salary.accrued).toBe(3000);
-    expect(salary.due).toBe(3000);
+    // Смены ≤ cutoff: 20.09 (вс, 2500 ₽) и 21.09 (пн, 3000 ₽) — обе в книге,
+    // включая смену в день выплаты. Выплата 11 500 ₽ больше начисленного —
+    // разница не сгорает, а становится кредитом.
+    expect(salary.workedShifts).toBe(2);
+    expect(salary.accrued).toBe(5500);
+    expect(salary.paid).toBe(11500);
+    expect(salary.balance).toBe(-6000);
+    expect(salary.credit).toBe(6000);
+    expect(salary.due).toBe(0);
   });
 
-
-  it('matches the real Neon September 21 snapshot after closing the prior week', () => {
-    const nikita = {
-      ...state.employees[0],
-      id: '743a27fb-d1cd-46cd-8bac-d106b5b1b996',
-      name: 'Никита',
-      weekdayRate: 3000,
-      weekendRate: 2500,
-      rateHistory: [
-        { effectiveFrom: '1970-01-01', weekdayRate: 2500, weekendRate: 2500 },
-        { effectiveFrom: '2026-09-14', weekdayRate: 3000, weekendRate: 2500 },
-      ],
-    };
-    const sasha = {
-      ...state.employees[0],
-      id: '8ad20885-a3fe-4b7a-9951-8bfcac2e42e9',
-      name: 'Саша',
-      weekdayRate: 3000,
-      weekendRate: 2500,
-      rateHistory: [
-        { effectiveFrom: '1970-01-01', weekdayRate: 2500, weekendRate: 2500 },
-        { effectiveFrom: '2026-09-14', weekdayRate: 3000, weekendRate: 2500 },
-      ],
-    };
-    const septemberState: AppState = {
-      ...state,
-      employees: [nikita, sasha],
-      shifts: [
-        ...[
-          '2026-09-01', '2026-09-02', '2026-09-03', '2026-09-06',
-          '2026-09-07', '2026-09-08', '2026-09-09', '2026-09-13',
-          '2026-09-14', '2026-09-15', '2026-09-16', '2026-09-20',
-          '2026-09-21', '2026-09-22', '2026-09-23', '2026-09-25',
-          '2026-09-27', '2026-09-28', '2026-09-29', '2026-09-30',
-        ].map((date, index) => ({ id: `nikita-${index}`, employeeId: nikita.id, date })),
-        ...[
-          '2026-09-04', '2026-09-05', '2026-09-10', '2026-09-11',
-          '2026-09-12', '2026-09-17', '2026-09-18', '2026-09-19',
-          '2026-09-24', '2026-09-25', '2026-09-26',
-        ].map((date, index) => ({ id: `sasha-${index}`, employeeId: sasha.id, date })),
-      ],
-      payments: [
-        { id: 'p-0906', employeeId: nikita.id, amount: 12500, paidAt: '2026-09-06', kind: 'payment', comment: 'СБП' },
-        { id: 'p-0912', employeeId: nikita.id, amount: 2500, paidAt: '2026-09-12', kind: 'payment', comment: 'СБП' },
-        { id: 'p-0913a', employeeId: nikita.id, amount: 7500, paidAt: '2026-09-13', kind: 'payment', comment: 'СБП' },
-        { id: 'p-0913b', employeeId: nikita.id, amount: 7500, paidAt: '2026-09-13', kind: 'payment', comment: 'СБП' },
-        { id: 'p-0920', employeeId: nikita.id, amount: 11500, paidAt: '2026-09-20', kind: 'payment', comment: 'Спб (будни по 3000₽)' },
-      ],
-    };
-
-    expect(getLatestPaymentDate(septemberState, nikita.id, '2026-09-21')).toBe('2026-09-20');
-    expect(calculateSalary(septemberState, nikita, '2026-09', '2026-09-21')).toMatchObject({
-      workedShifts: 1,
-      accrued: 3000,
-      paid: 0,
-      deductions: 0,
-      paidAndDeductions: 0,
-      due: 3000,
-    });
-    expect(
-      calculateTotalDue({ ...septemberState, employees: [nikita] }, '2026-09', '2026-09-21'),
-    ).toBe(3000);
-  });
-
-
-
-  it('uses an additional same-day settlement payment to reduce the remaining balance', () => {
+  it('counts every same-day payment in full against the ledger balance', () => {
     const nikita = {
       ...state.employees[0],
       id: 'nikita-same-day',
@@ -317,19 +282,21 @@ describe('payroll calculators', () => {
       ],
     };
 
+    // Никакого «первый платёж дня — чекпоинт»: оба платежа вычитаются
+    // целиком, смена в день выплаты начисляется (27.09 — вс, 2500 ₽).
     expect(calculateSalary(sameDayState, nikita, '2026-09', '2026-09-27')).toMatchObject({
-      workedShifts: 0,
-      accrued: 0,
-      paid: 2500,
+      workedShifts: 1,
+      accrued: 2500,
+      paid: 15500,
       deductions: 0,
-      paidAndDeductions: 2500,
+      paidAndDeductions: 15500,
+      balance: -13000,
+      credit: 13000,
       due: 0,
     });
   });
 
-
-
-  it('matches the current Neon September 27 same-day settlement at zero', () => {
+  it('matches the current Neon September 27 same-day settlement as a signed balance', () => {
     const nikita = {
       ...state.employees[0],
       id: '743a27fb-d1cd-46cd-8bac-d106b5b1b996',
@@ -353,18 +320,19 @@ describe('payroll calculators', () => {
 
     expect(getLatestPaymentDate(currentState, nikita.id, '2026-09-27')).toBe('2026-09-27');
     expect(calculateSalary(currentState, nikita, '2026-09', '2026-09-27')).toMatchObject({
-      workedShifts: 0,
-      accrued: 0,
-      paid: 2500,
+      workedShifts: 1,
+      accrued: 2500,
+      paid: 15500,
       deductions: 0,
-      paidAndDeductions: 2500,
+      paidAndDeductions: 15500,
+      balance: -13000,
+      credit: 13000,
       due: 0,
     });
     expect(calculateTotalDue(currentState, '2026-09', '2026-09-27')).toBe(0);
   });
 
-
-  it('counts deductions recorded after the latest payout date', () => {
+  it('counts all deductions in the ledger, whenever they are dated', () => {
     const nikita = {
       ...state.employees[0],
       id: 'nikita-deduction',
@@ -392,18 +360,21 @@ describe('payroll calculators', () => {
       ],
     };
 
+    // Начислено: 2500 (вс) + 3 × 3000 (будни) = 11 500 ₽; выплачено 15 500 ₽
+    // и удержано 1000 ₽ — сальдо уходит в кредит, а не обнуляет долг молча.
     expect(calculateSalary(deductionState, nikita, '2026-09', '2026-09-30')).toMatchObject({
-      workedShifts: 3,
-      accrued: 9000,
-      paid: 2500,
+      workedShifts: 4,
+      accrued: 11500,
+      paid: 15500,
       deductions: 1000,
-      paidAndDeductions: 3500,
-      due: 5500,
+      paidAndDeductions: 16500,
+      balance: -5000,
+      credit: 5000,
+      due: 0,
     });
   });
 
-
-  it('starts Monday after a Sunday payout that covered the whole week', () => {
+  it('keeps the Sunday shift in the ledger when a Sunday payout covers the week', () => {
     const nikita = {
       ...state.employees[0],
       id: 'nikita-week-boundary',
@@ -427,18 +398,22 @@ describe('payroll calculators', () => {
       ],
     };
 
+    // Границы недели в книге нет: воскресенье 25.10 (2500 ₽) и понедельник
+    // 26.10 (3000 ₽) оба начислены, выплата 11 500 ₽ даёт кредит 6000 ₽.
     expect(calculateSalary(weekBoundaryState, nikita, '2026-10', '2026-10-26')).toMatchObject({
-      workedShifts: 1,
-      accrued: 3000,
-      paid: 0,
+      workedShifts: 2,
+      accrued: 5500,
+      paid: 11500,
       deductions: 0,
-      paidAndDeductions: 0,
-      due: 3000,
+      paidAndDeductions: 11500,
+      balance: -6000,
+      credit: 6000,
+      due: 0,
     });
     expect(calculateSalary(weekBoundaryState, nikita, '2026-09', '2026-10-26')).toMatchObject({
-      workedShifts: 1,
-      accrued: 3000,
-      due: 3000,
+      workedShifts: 2,
+      accrued: 5500,
+      due: 0,
     });
   });
 
@@ -447,20 +422,23 @@ describe('payroll calculators', () => {
     expect(hasShift(state, 'emp-1', '2026-05-04')).toBe(false);
   });
 
-  it('sums total employee debt using the same unpaid-balance formula', () => {
-    expect(calculateTotalDue(state, '2026-05', '2026-05-11')).toBe(2200);
+  it('sums total employee debt using the same ledger formula', () => {
+    expect(calculateTotalDue(state, '2026-05', '2026-05-11')).toBe(6750);
   });
 
-  it('ignores archived employees in calendar shift counters', () => {
-    expect(getShiftCountByDate(state, '2026-05-02')).toBe(1);
+  it('counts employees on a date by fact of shift, including archived ones', () => {
+    // 2026-05-02 работали emp-1 и emp-archived: пара (сотрудник, дата)
+    // считается независимо от флага active.
+    expect(getShiftCountByDate(state, '2026-05-02')).toBe(2);
   });
 
   it('counts worked employee shifts cumulatively through today', () => {
-    expect(getEmployeeWorkedShiftCount(state, 'emp-1', '2026-05-11')).toBe(4);
+    // 1 (04-30) + 0.5 (05-02, доля по факту) + 1 (05-03) + 1 (05-11).
+    expect(getEmployeeWorkedShiftCount(state, 'emp-1', '2026-05-11')).toBe(3.5);
   });
 
   it('counts all worked employee shifts through today', () => {
-    expect(getEmployeeWorkedShiftCount(state, 'emp-1', '2026-05-11')).toBe(4);
+    expect(getEmployeeWorkedShiftCount(state, 'emp-1', '2026-05-11')).toBe(3.5);
   });
 
   it('finds employee first shift date', () => {
