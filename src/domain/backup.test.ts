@@ -63,6 +63,18 @@ describe('workspace backup', () => {
     expect(backup.state.dayNotes).toEqual([]);
   });
 
+  it('rejects a payment with amount 0', () => {
+    const brokenState = {
+      ...state,
+      payments: [{ ...state.payments[0], amount: 0 }],
+    };
+
+    expect(() => parseWorkspaceBackup(JSON.stringify(brokenState))).toThrow(InvalidBackupError);
+    expect(() => parseWorkspaceBackup(JSON.stringify(brokenState))).toThrow(
+      'В копии указана некорректная сумма выплаты.',
+    );
+  });
+
   it('rejects references to employees that are not in the backup', () => {
     const brokenState = {
       ...state,

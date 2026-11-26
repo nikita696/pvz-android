@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isPaymentKind, isValidIsoDate, isValidPaymentAmount } from './paymentValidation';
+import { isPaymentKind, isValidIsoDate, isValidPaymentAmount, isValidPaymentDate } from './paymentValidation';
 
 describe('payment validation', () => {
   it('accepts only positive whole-ruble amounts supported by Postgres integer', () => {
@@ -18,6 +18,18 @@ describe('payment validation', () => {
     expect(isValidIsoDate('2026-02-29')).toBe(false);
     expect(isValidIsoDate('2026-02-31')).toBe(false);
     expect(isValidIsoDate('31.02.2026')).toBe(false);
+  });
+
+  it('accepts payment dates up to today and rejects future dates', () => {
+    const today = '2026-11-27';
+
+    expect(isValidPaymentDate(today, today)).toBe(true);
+    expect(isValidPaymentDate('2026-11-28', today)).toBe(false);
+    expect(isValidPaymentDate('2026-11-26', today)).toBe(true);
+    expect(isValidPaymentDate('2026-02-29', today)).toBe(false);
+    expect(isValidPaymentDate('27.11.2026', today)).toBe(false);
+    expect(isValidPaymentDate(undefined, today)).toBe(false);
+    expect(isValidPaymentDate(20261127, today)).toBe(false);
   });
 
   it('accepts only supported payment kinds', () => {

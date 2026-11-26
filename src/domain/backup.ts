@@ -1,3 +1,4 @@
+import { isValidPaymentAmount } from './paymentValidation';
 import { EMPLOYEE_COLOR_PALETTE, type AppState, type DayNote, type Employee, type EmployeeRateChange, type SalaryPayment, type Shift } from './types';
 
 export const BACKUP_FORMAT = 'pvz-android-backup';
@@ -233,7 +234,7 @@ function normalizePayment(value: unknown, employeeIds: Set<string>): SalaryPayme
     throw new InvalidBackupError('В выплате указан отсутствующий сотрудник.');
   }
 
-  if (!Number.isSafeInteger(amount) || amount < 0 || amount > 100_000_000) {
+  if (!isValidPaymentAmount(amount) || amount > 100_000_000) {
     throw new InvalidBackupError('В копии указана некорректная сумма выплаты.');
   }
 
