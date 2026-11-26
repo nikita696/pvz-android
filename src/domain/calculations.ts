@@ -26,14 +26,32 @@ export function getMonthShifts(state: AppState, month: string): Shift[] {
 }
 
 export function getShiftFraction(state: AppState, shift: Shift): number {
-  const activeEmployeeIds = new Set(
-    state.employees.filter((employee) => employee.active).map((employee) => employee.id),
+  // Share by fact of work: 1/N, where N is the number of distinct employees
+  // (by employeeId) who have a shift on this date — regardless of the active
+  // flag. Duplicate shift records for the same employee do not change N.
+  const employeeIdsOnDate = new Set(
+    state.shifts
+      .filter((candidate) => candidate.date === shift.date)
+      .map((candidate) => candidate.employeeId),
   );
-  const employeesOnShift = state.shifts.filter(
-    (candidate) => candidate.date === shift.date && activeEmployeeIds.has(candidate.employeeId),
-  ).length;
 
-  return employeesOnShift === 2 ? 0.5 : 1;
+  return employeeIdsOnDate.size > 0 ? 1 / employeeIdsOnDate.size : 1;
+}
+
+/** One shift per unique (employeeId, date) pair — duplicates collapse to one. */
+function uniqueEmployeeShifts(state: AppState, employeeId: string): Shift[] {
+  const seenDates = new Set<string>();
+  const unique: Shift[] = [];
+
+  for (const shift of state.shifts) {
+    if (shift.employeeId !== employeeId || seenDates.has(shift.date)) {
+      continue;
+    }
+    seenDates.add(shift.date);
+    unique.push(shift);
+  }
+
+  return unique;
 }
 
 export function getEmployeeMonthShiftCounts(
@@ -42,8 +60,8 @@ export function getEmployeeMonthShiftCounts(
   month: string,
   cutoffDate = isoDateFromLocalDate(),
 ): { total: number; worked: number } {
-  const monthShifts = state.shifts.filter(
-    (shift) => shift.employeeId === employeeId && isInMonth(shift.date, month),
+  const monthShifts = uniqueEmployeeShifts(state, employeeId).filter((shift) =>
+    isInMonth(shift.date, month),
   );
 
   return {
@@ -59,8 +77,8 @@ export function getEmployeeWorkedShiftCount(
   employeeId: string,
   cutoffDate = isoDateFromLocalDate(),
 ): number {
-  return state.shifts
-    .filter((shift) => shift.employeeId === employeeId && shift.date <= cutoffDate)
+  return uniqueEmployeeShifts(state, employeeId)
+    .filter((shift) => shift.date <= cutoffDate)
     .reduce((sum, shift) => sum + getShiftFraction(state, shift), 0);
 }
 
@@ -110,37 +128,31 @@ export function calculateSalary(
   // continuous ledger and must not reset when the calendar month changes.
   void month;
 
-  const latestPaymentDate = getLatestPaymentDate(state, employee.id, cutoffDate);
-
-  // A settlement dated Sunday closes the full payroll week through that day.
-  // New unpaid work starts strictly after the settlement date, usually Monday.
-  const unpaidEmployeeShifts = state.shifts.filter(
-    (shift) =>
-      shift.employeeId === employee.id &&
-      shift.date <= cutoffDate &&
-      (!latestPaymentDate || shift.date > latestPaymentDate),
+  // Ledger over the whole period through the cutoff: every unique
+  // (employeeId, date) shift accrues, every payment and deduction counts in
+  // full. No windows from the latest payment date, no checkpoint payment —
+  // getLatestPaymentDate is informational only and takes no part here.
+  const employeeShifts = uniqueEmployeeShifts(state, employee.id).filter(
+    (shift) => shift.date <= cutoffDate,
   );
 
-  const workedShifts = unpaidEmployeeShifts.reduce(
+  const workedShifts = employeeShifts.reduce(
     (sum, shift) => sum + getShiftFraction(state, shift),
     0,
   );
 
-  const latestDatePayments = latestPaymentDate
-    ? state.payments.filter(
-        (payment) =>
-          payment.employeeId === employee.id &&
-          payment.paidAt === latestPaymentDate &&
-          payment.paidAt <= cutoffDate,
-      )
-    : [];
+  const accrued = employeeShifts.reduce(
+    (sum, shift) => sum + getEmployeeShiftRate(employee, shift.date) * getShiftFraction(state, shift),
+    0,
+  );
 
-  // The first payment on the latest payment date is the settlement checkpoint.
-  // Additional payments entered on that same date are real reductions of the
-  // balance remaining after that checkpoint.
-  const paid = latestDatePayments
-    .slice(1)
-    .filter((payment) => payment.kind !== 'deduction')
+  const paid = state.payments
+    .filter(
+      (payment) =>
+        payment.employeeId === employee.id &&
+        payment.kind === 'payment' &&
+        payment.paidAt <= cutoffDate,
+    )
     .reduce((sum, payment) => sum + payment.amount, 0);
 
   const deductions = state.payments
@@ -148,17 +160,12 @@ export function calculateSalary(
       (payment) =>
         payment.employeeId === employee.id &&
         payment.kind === 'deduction' &&
-        payment.paidAt <= cutoffDate &&
-        (!latestPaymentDate || payment.paidAt >= latestPaymentDate),
+        payment.paidAt <= cutoffDate,
     )
     .reduce((sum, payment) => sum + payment.amount, 0);
 
-  const accrued = unpaidEmployeeShifts.reduce(
-    (sum, shift) => sum + getEmployeeShiftRate(employee, shift.date) * getShiftFraction(state, shift),
-    0,
-  );
-
   const paidAndDeductions = paid + deductions;
+  const balance = accrued - paid - deductions;
 
   return {
     employeeId: employee.id,
@@ -168,7 +175,9 @@ export function calculateSalary(
     paid,
     deductions,
     paidAndDeductions,
-    due: Math.max(0, accrued - paidAndDeductions),
+    balance,
+    credit: Math.max(0, -balance),
+    due: Math.max(0, balance),
   };
 }
 
@@ -183,11 +192,10 @@ export function calculateTotalDue(
 }
 
 export function getShiftCountByDate(state: AppState, date: string): number {
-  const activeEmployeeIds = new Set(
-    state.employees.filter((employee) => employee.active).map((employee) => employee.id),
-  );
-
-  return state.shifts.filter((shift) => shift.date === date && activeEmployeeIds.has(shift.employeeId)).length;
+  // Distinct employees with a shift on the date, regardless of active.
+  return new Set(
+    state.shifts.filter((shift) => shift.date === date).map((shift) => shift.employeeId),
+  ).size;
 }
 
 export function getEmployeeShiftRate(employee: Employee, date: string): number {

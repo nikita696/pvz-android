@@ -73,6 +73,8 @@ export interface SalarySummary {
   paid: number;
   deductions: number;
   paidAndDeductions: number;
+  balance: number;
+  credit: number;
   due: number;
 }
 
