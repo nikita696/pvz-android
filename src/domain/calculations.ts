@@ -1,4 +1,4 @@
-import type { AppState, Employee, SalarySummary, Shift } from './types';
+import type { AppState, Employee, EmployeeRateChange, SalarySummary, Shift } from './types';
 
 export function monthKeyFromDate(date: Date): string {
   const year = date.getFullYear();
@@ -167,6 +167,16 @@ export function calculateSalary(
   const paidAndDeductions = paid + deductions;
   const balance = accrued - paid - deductions;
 
+  // rateGap (plan §9.1): the summary is not fully backed by rate history when
+  // a shift through the cutoff predates the first history entry — its rate is
+  // that entry applied backwards — or when the history is empty while shifts
+  // exist and the current-rate fallback had to be used.
+  const rateHistory = sortedRateHistory(employee);
+  const rateGap =
+    employeeShifts.length > 0 &&
+    (rateHistory.length === 0 ||
+      employeeShifts.some((shift) => shift.date < rateHistory[0].effectiveFrom));
+
   return {
     employeeId: employee.id,
     workedShifts,
@@ -178,6 +188,7 @@ export function calculateSalary(
     balance,
     credit: Math.max(0, -balance),
     due: Math.max(0, balance),
+    rateGap,
   };
 }
 
@@ -198,21 +209,58 @@ export function getShiftCountByDate(state: AppState, date: string): number {
   ).size;
 }
 
-export function getEmployeeShiftRate(employee: Employee, date: string): number {
-  let weekdayRate = employee.weekdayRate ?? employee.dailyRate;
-  let weekendRate = employee.weekendRate ?? employee.dailyRate;
+/**
+ * Rate history in deterministic order: by effectiveFrom ascending; entries
+ * sharing an effectiveFrom keep ascending source order, so the entry that
+ * stands LATER in the source array sorts last and wins wherever a single
+ * entry must be picked for that date (explicit index tie-break — does not
+ * rely on sort stability alone).
+ */
+export function sortedRateHistory(employee: Employee): EmployeeRateChange[] {
+  return (employee.rateHistory ?? [])
+    .map((change, sourceIndex) => ({ change, sourceIndex }))
+    .sort((a, b) => {
+      const byEffectiveFrom = a.change.effectiveFrom.localeCompare(b.change.effectiveFrom);
+      return byEffectiveFrom !== 0 ? byEffectiveFrom : a.sourceIndex - b.sourceIndex;
+    })
+    .map(({ change }) => change);
+}
 
-  const history = [...(employee.rateHistory ?? [])].sort((a, b) =>
-    a.effectiveFrom.localeCompare(b.effectiveFrom),
-  );
+/**
+ * The history entry governing a date: the last entry (in sortedRateHistory
+ * order) with effectiveFrom <= date. When the date predates every entry, the
+ * earliest entry applies backwards (plan §9.1) — among entries sharing the
+ * earliest effectiveFrom, the later source entry, i.e. the one in force from
+ * that date on. Returns null only when the history is empty/absent.
+ */
+function resolveRateChange(employee: Employee, date: string): EmployeeRateChange | null {
+  const history = sortedRateHistory(employee);
+  if (history.length === 0) {
+    return null;
+  }
 
+  let resolved: EmployeeRateChange | null = null;
   for (const change of history) {
     if (change.effectiveFrom > date) {
       break;
     }
-    weekdayRate = change.weekdayRate;
-    weekendRate = change.weekendRate;
+    resolved = change;
   }
+  if (resolved) {
+    return resolved;
+  }
+
+  const earliestFrom = history[0].effectiveFrom;
+  return history.filter((change) => change.effectiveFrom === earliestFrom).at(-1) ?? history[0];
+}
+
+export function getEmployeeShiftRate(employee: Employee, date: string): number {
+  // With a non-empty history the calculator never starts from the current
+  // cached rates: the resolved history entry alone decides. The cache is
+  // only the fallback for an empty/absent history.
+  const change = resolveRateChange(employee, date);
+  const weekdayRate = change ? change.weekdayRate : (employee.weekdayRate ?? employee.dailyRate);
+  const weekendRate = change ? change.weekendRate : (employee.weekendRate ?? employee.dailyRate);
 
   const [year, month, day] = date.split('-').map(Number);
   const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();

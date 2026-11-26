@@ -76,6 +76,13 @@ export interface SalarySummary {
   balance: number;
   credit: number;
   due: number;
+  /**
+   * True when the calculation is not fully backed by rate history: either a
+   * shift on/before the cutoff predates the first rate-history entry (its
+   * rate is that entry applied backwards), or the history is empty while
+   * shifts exist. Clears once a human adds a proper base entry.
+   */
+  rateGap: boolean;
 }
 
 export type ApiAction =
