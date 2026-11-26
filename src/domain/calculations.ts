@@ -1,4 +1,4 @@
-import type { AppState, Employee, SalarySummary, Shift } from './types';
+import type { AppState, Employee, EmployeeRateChange, SalarySummary, Shift } from './types';
 
 export function monthKeyFromDate(date: Date): string {
   const year = date.getFullYear();
@@ -26,14 +26,32 @@ export function getMonthShifts(state: AppState, month: string): Shift[] {
 }
 
 export function getShiftFraction(state: AppState, shift: Shift): number {
-  const activeEmployeeIds = new Set(
-    state.employees.filter((employee) => employee.active).map((employee) => employee.id),
+  // Share by fact of work: 1/N, where N is the number of distinct employees
+  // (by employeeId) who have a shift on this date — regardless of the active
+  // flag. Duplicate shift records for the same employee do not change N.
+  const employeeIdsOnDate = new Set(
+    state.shifts
+      .filter((candidate) => candidate.date === shift.date)
+      .map((candidate) => candidate.employeeId),
   );
-  const employeesOnShift = state.shifts.filter(
-    (candidate) => candidate.date === shift.date && activeEmployeeIds.has(candidate.employeeId),
-  ).length;
 
-  return employeesOnShift === 2 ? 0.5 : 1;
+  return employeeIdsOnDate.size > 0 ? 1 / employeeIdsOnDate.size : 1;
+}
+
+/** One shift per unique (employeeId, date) pair — duplicates collapse to one. */
+function uniqueEmployeeShifts(state: AppState, employeeId: string): Shift[] {
+  const seenDates = new Set<string>();
+  const unique: Shift[] = [];
+
+  for (const shift of state.shifts) {
+    if (shift.employeeId !== employeeId || seenDates.has(shift.date)) {
+      continue;
+    }
+    seenDates.add(shift.date);
+    unique.push(shift);
+  }
+
+  return unique;
 }
 
 export function getEmployeeMonthShiftCounts(
@@ -42,8 +60,8 @@ export function getEmployeeMonthShiftCounts(
   month: string,
   cutoffDate = isoDateFromLocalDate(),
 ): { total: number; worked: number } {
-  const monthShifts = state.shifts.filter(
-    (shift) => shift.employeeId === employeeId && isInMonth(shift.date, month),
+  const monthShifts = uniqueEmployeeShifts(state, employeeId).filter((shift) =>
+    isInMonth(shift.date, month),
   );
 
   return {
@@ -59,8 +77,8 @@ export function getEmployeeWorkedShiftCount(
   employeeId: string,
   cutoffDate = isoDateFromLocalDate(),
 ): number {
-  return state.shifts
-    .filter((shift) => shift.employeeId === employeeId && shift.date <= cutoffDate)
+  return uniqueEmployeeShifts(state, employeeId)
+    .filter((shift) => shift.date <= cutoffDate)
     .reduce((sum, shift) => sum + getShiftFraction(state, shift), 0);
 }
 
@@ -110,37 +128,31 @@ export function calculateSalary(
   // continuous ledger and must not reset when the calendar month changes.
   void month;
 
-  const latestPaymentDate = getLatestPaymentDate(state, employee.id, cutoffDate);
-
-  // A settlement dated Sunday closes the full payroll week through that day.
-  // New unpaid work starts strictly after the settlement date, usually Monday.
-  const unpaidEmployeeShifts = state.shifts.filter(
-    (shift) =>
-      shift.employeeId === employee.id &&
-      shift.date <= cutoffDate &&
-      (!latestPaymentDate || shift.date > latestPaymentDate),
+  // Ledger over the whole period through the cutoff: every unique
+  // (employeeId, date) shift accrues, every payment and deduction counts in
+  // full. No windows from the latest payment date, no checkpoint payment —
+  // getLatestPaymentDate is informational only and takes no part here.
+  const employeeShifts = uniqueEmployeeShifts(state, employee.id).filter(
+    (shift) => shift.date <= cutoffDate,
   );
 
-  const workedShifts = unpaidEmployeeShifts.reduce(
+  const workedShifts = employeeShifts.reduce(
     (sum, shift) => sum + getShiftFraction(state, shift),
     0,
   );
 
-  const latestDatePayments = latestPaymentDate
-    ? state.payments.filter(
-        (payment) =>
-          payment.employeeId === employee.id &&
-          payment.paidAt === latestPaymentDate &&
-          payment.paidAt <= cutoffDate,
-      )
-    : [];
+  const accrued = employeeShifts.reduce(
+    (sum, shift) => sum + getEmployeeShiftRate(employee, shift.date) * getShiftFraction(state, shift),
+    0,
+  );
 
-  // The first payment on the latest payment date is the settlement checkpoint.
-  // Additional payments entered on that same date are real reductions of the
-  // balance remaining after that checkpoint.
-  const paid = latestDatePayments
-    .slice(1)
-    .filter((payment) => payment.kind !== 'deduction')
+  const paid = state.payments
+    .filter(
+      (payment) =>
+        payment.employeeId === employee.id &&
+        payment.kind === 'payment' &&
+        payment.paidAt <= cutoffDate,
+    )
     .reduce((sum, payment) => sum + payment.amount, 0);
 
   const deductions = state.payments
@@ -148,17 +160,22 @@ export function calculateSalary(
       (payment) =>
         payment.employeeId === employee.id &&
         payment.kind === 'deduction' &&
-        payment.paidAt <= cutoffDate &&
-        (!latestPaymentDate || payment.paidAt >= latestPaymentDate),
+        payment.paidAt <= cutoffDate,
     )
     .reduce((sum, payment) => sum + payment.amount, 0);
 
-  const accrued = unpaidEmployeeShifts.reduce(
-    (sum, shift) => sum + getEmployeeShiftRate(employee, shift.date) * getShiftFraction(state, shift),
-    0,
-  );
-
   const paidAndDeductions = paid + deductions;
+  const balance = accrued - paid - deductions;
+
+  // rateGap (plan §9.1): the summary is not fully backed by rate history when
+  // a shift through the cutoff predates the first history entry — its rate is
+  // that entry applied backwards — or when the history is empty while shifts
+  // exist and the current-rate fallback had to be used.
+  const rateHistory = sortedRateHistory(employee);
+  const rateGap =
+    employeeShifts.length > 0 &&
+    (rateHistory.length === 0 ||
+      employeeShifts.some((shift) => shift.date < rateHistory[0].effectiveFrom));
 
   return {
     employeeId: employee.id,
@@ -168,7 +185,10 @@ export function calculateSalary(
     paid,
     deductions,
     paidAndDeductions,
-    due: Math.max(0, accrued - paidAndDeductions),
+    balance,
+    credit: Math.max(0, -balance),
+    due: Math.max(0, balance),
+    rateGap,
   };
 }
 
@@ -183,28 +203,64 @@ export function calculateTotalDue(
 }
 
 export function getShiftCountByDate(state: AppState, date: string): number {
-  const activeEmployeeIds = new Set(
-    state.employees.filter((employee) => employee.active).map((employee) => employee.id),
-  );
-
-  return state.shifts.filter((shift) => shift.date === date && activeEmployeeIds.has(shift.employeeId)).length;
+  // Distinct employees with a shift on the date, regardless of active.
+  return new Set(
+    state.shifts.filter((shift) => shift.date === date).map((shift) => shift.employeeId),
+  ).size;
 }
 
-export function getEmployeeShiftRate(employee: Employee, date: string): number {
-  let weekdayRate = employee.weekdayRate ?? employee.dailyRate;
-  let weekendRate = employee.weekendRate ?? employee.dailyRate;
+/**
+ * Rate history in deterministic order: by effectiveFrom ascending; entries
+ * sharing an effectiveFrom keep ascending source order, so the entry that
+ * stands LATER in the source array sorts last and wins wherever a single
+ * entry must be picked for that date (explicit index tie-break — does not
+ * rely on sort stability alone).
+ */
+export function sortedRateHistory(employee: Employee): EmployeeRateChange[] {
+  return (employee.rateHistory ?? [])
+    .map((change, sourceIndex) => ({ change, sourceIndex }))
+    .sort((a, b) => {
+      const byEffectiveFrom = a.change.effectiveFrom.localeCompare(b.change.effectiveFrom);
+      return byEffectiveFrom !== 0 ? byEffectiveFrom : a.sourceIndex - b.sourceIndex;
+    })
+    .map(({ change }) => change);
+}
 
-  const history = [...(employee.rateHistory ?? [])].sort((a, b) =>
-    a.effectiveFrom.localeCompare(b.effectiveFrom),
-  );
+/**
+ * The history entry governing a date: the last entry (in sortedRateHistory
+ * order) with effectiveFrom <= date. When the date predates every entry, the
+ * earliest entry applies backwards (plan §9.1) — among entries sharing the
+ * earliest effectiveFrom, the later source entry, i.e. the one in force from
+ * that date on. Returns null only when the history is empty/absent.
+ */
+function resolveRateChange(employee: Employee, date: string): EmployeeRateChange | null {
+  const history = sortedRateHistory(employee);
+  if (history.length === 0) {
+    return null;
+  }
 
+  let resolved: EmployeeRateChange | null = null;
   for (const change of history) {
     if (change.effectiveFrom > date) {
       break;
     }
-    weekdayRate = change.weekdayRate;
-    weekendRate = change.weekendRate;
+    resolved = change;
   }
+  if (resolved) {
+    return resolved;
+  }
+
+  const earliestFrom = history[0].effectiveFrom;
+  return history.filter((change) => change.effectiveFrom === earliestFrom).at(-1) ?? history[0];
+}
+
+export function getEmployeeShiftRate(employee: Employee, date: string): number {
+  // With a non-empty history the calculator never starts from the current
+  // cached rates: the resolved history entry alone decides. The cache is
+  // only the fallback for an empty/absent history.
+  const change = resolveRateChange(employee, date);
+  const weekdayRate = change ? change.weekdayRate : (employee.weekdayRate ?? employee.dailyRate);
+  const weekendRate = change ? change.weekendRate : (employee.weekendRate ?? employee.dailyRate);
 
   const [year, month, day] = date.split('-').map(Number);
   const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
