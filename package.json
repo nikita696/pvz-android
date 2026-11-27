@@ -21,6 +21,7 @@
     "react-native-web": "^0.21.2"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.0",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.60.0",
     "@types/react": "~19.2.2",
@@ -37,7 +38,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run src",
+    "test": "vitest run src api",
     "build": "expo export --platform web --output-dir dist",
     "postbuild": "node scripts/copy-web-assets.mjs",
     "build:rustore:apk": "npx eas-cli build --platform android --profile rustore-apk",
