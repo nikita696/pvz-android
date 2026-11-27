@@ -772,7 +772,7 @@ export async function restoreDeletedEmployee(workspaceId: string, undoToken: str
         id, workspace_id, employee_id, effective_from, weekday_rate, weekend_rate
       )
       select
-        ${crypto.randomUUID()},
+        ${snapshot.employee.id} || '-' || item.effective_from::text,
         ${workspaceId},
         ${snapshot.employee.id},
         item.effective_from,
@@ -796,95 +796,15 @@ export async function restoreDeletedEmployee(workspaceId: string, undoToken: str
         id, workspace_id, employee_id, effective_from, weekday_rate, weekend_rate
       )
       select
-        ${crypto.randomUUID()},
-        ${workspaceId},
-        item.id,
-        rate.effective_from,
-        rate.weekday_rate,
-        rate.weekend_rate
-      from jsonb_to_recordset(cast(${employeesJson} as jsonb)) as item(
-        id text,
-        name text,
-        daily_rate integer,
-        weekday_rate integer,
-        weekend_rate integer,
-        rate_history jsonb,
-        color text,
-        active boolean,
-        created_at timestamptz
-      )
-      cross join lateral jsonb_to_recordset(coalesce(item.rate_history, '[]'::jsonb)) as rate(
-        effective_from date,
-        weekday_rate integer,
-        weekend_rate integer
-      )
-      on conflict (employee_id, effective_from) do update
-      set weekday_rate = excluded.weekday_rate,
-          weekend_rate = excluded.weekend_rate
-    `,
-    transaction`
-      insert into employee_rate_history (
-        id, workspace_id, employee_id, effective_from, weekday_rate, weekend_rate
-      )
-      select
-        ${crypto.randomUUID()},
+        employee.id || '-1970-01-01',
         ${workspaceId},
         employee.id,
         date '1970-01-01',
         employee.weekday_rate,
         employee.weekend_rate
       from employees as employee
-      where employee.workspace_id = ${workspaceId}
-        and not exists (
-          select 1 from employee_rate_history as history
-          where history.employee_id = employee.id
-            and history.workspace_id = ${workspaceId}
-        )
-    `,
-    transaction`
-      insert into employee_rate_history (
-        id, workspace_id, employee_id, effective_from, weekday_rate, weekend_rate
-      )
-      select
-        ${crypto.randomUUID()},
-        ${workspaceId},
-        item.id,
-        rate.effective_from,
-        rate.weekday_rate,
-        rate.weekend_rate
-      from jsonb_to_recordset(cast(${employeesJson} as jsonb)) as item(
-        id text,
-        name text,
-        daily_rate integer,
-        weekday_rate integer,
-        weekend_rate integer,
-        rate_history jsonb,
-        color text,
-        active boolean,
-        created_at timestamptz
-      )
-      cross join lateral jsonb_to_recordset(coalesce(item.rate_history, '[]'::jsonb)) as rate(
-        effective_from date,
-        weekday_rate integer,
-        weekend_rate integer
-      )
-      on conflict (employee_id, effective_from) do update
-      set weekday_rate = excluded.weekday_rate,
-          weekend_rate = excluded.weekend_rate
-    `,
-    transaction`
-      insert into employee_rate_history (
-        id, workspace_id, employee_id, effective_from, weekday_rate, weekend_rate
-      )
-      select
-        ${crypto.randomUUID()},
-        ${workspaceId},
-        employee.id,
-        date '1970-01-01',
-        employee.weekday_rate,
-        employee.weekend_rate
-      from employees as employee
-      where employee.workspace_id = ${workspaceId}
+      where employee.id = ${snapshot.employee.id}
+        and employee.workspace_id = ${workspaceId}
         and not exists (
           select 1 from employee_rate_history as history
           where history.employee_id = employee.id
@@ -1149,7 +1069,11 @@ export async function importWorkspaceState(workspaceId: string, value: unknown) 
     daily_rate: employee.dailyRate,
     weekday_rate: employee.weekdayRate,
     weekend_rate: employee.weekendRate,
-    rate_history: employee.rateHistory,
+    rate_history: (employee.rateHistory ?? []).map((rate) => ({
+      effective_from: rate.effectiveFrom,
+      weekday_rate: rate.weekdayRate,
+      weekend_rate: rate.weekendRate,
+    })),
     color: employee.color,
     active: employee.active,
     created_at: employee.createdAt,
@@ -1213,7 +1137,7 @@ export async function importWorkspaceState(workspaceId: string, value: unknown) 
         id, workspace_id, employee_id, effective_from, weekday_rate, weekend_rate
       )
       select
-        ${crypto.randomUUID()},
+        item.id || '-' || rate.effective_from::text,
         ${workspaceId},
         item.id,
         rate.effective_from,
@@ -1244,7 +1168,7 @@ export async function importWorkspaceState(workspaceId: string, value: unknown) 
         id, workspace_id, employee_id, effective_from, weekday_rate, weekend_rate
       )
       select
-        ${crypto.randomUUID()},
+        employee.id || '-1970-01-01',
         ${workspaceId},
         employee.id,
         date '1970-01-01',
