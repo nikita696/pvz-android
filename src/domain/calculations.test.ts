@@ -423,7 +423,11 @@ describe('payroll calculators', () => {
   });
 
   it('sums total employee debt using the same ledger formula', () => {
-    expect(calculateTotalDue(state, '2026-05', '2026-05-11')).toBe(6750);
+    // Было 6750 (только активная Анна). После фикса бага №3 в итог входит
+    // и архивный сотрудник: его смена 2026-05-02 — доля 0.5 (вдвоём с Анной),
+    // ставка 1000 ₽ (истории нет, fallback на dailyRate) → accrued/due 500 ₽.
+    // Итого по точке: 6750 + 500 = 7250.
+    expect(calculateTotalDue(state, '2026-05', '2026-05-11')).toBe(7250);
   });
 
   it('counts employees on a date by fact of shift, including archived ones', () => {

@@ -197,8 +197,20 @@ export function calculateTotalDue(
   month: string,
   cutoffDate = isoDateFromLocalDate(),
 ): number {
+  return state.employees.reduce(
+    (sum, employee) => sum + calculateSalary(state, employee, month, cutoffDate).due,
+    0,
+  );
+}
+
+/** Архивная составляющая итога: долг по !active сотрудникам, входящий в calculateTotalDue. */
+export function calculateArchivedTotalDue(
+  state: AppState,
+  month: string,
+  cutoffDate = isoDateFromLocalDate(),
+): number {
   return state.employees
-    .filter((employee) => employee.active)
+    .filter((employee) => !employee.active)
     .reduce((sum, employee) => sum + calculateSalary(state, employee, month, cutoffDate).due, 0);
 }
 
