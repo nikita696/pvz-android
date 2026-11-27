@@ -5,6 +5,7 @@ import {
   type AppState,
   type DayNote,
   type Employee,
+  type OpeningBalance,
   type PaymentKind,
   type SalaryPayment,
   type Shift,
@@ -19,6 +20,7 @@ type EmployeeDeletionSnapshot = {
   employee: Employee;
   shifts: Shift[];
   payments: SalaryPayment[];
+  opening?: OpeningBalance | null;
 };
 type PaymentDeletionSnapshot = SalaryPayment;
 
@@ -201,6 +203,17 @@ export async function ensureSchema() {
       work_date date primary key,
       note text not null default '',
       updated_at timestamptz not null default now()
+    )
+  `;
+  await sql`
+    create table if not exists openings (
+      workspace_id text not null references workspaces(id) on delete cascade,
+      employee_id text not null references employees(id) on delete cascade,
+      as_of date not null,
+      amount numeric not null,
+      comment text not null default '',
+      created_at timestamptz not null default now(),
+      primary key (workspace_id, employee_id)
     )
   `;
   await addWorkspaceColumn(sql, 'locations', defaultWorkspaceId);
@@ -394,7 +407,7 @@ export async function getState(workspaceId: string): Promise<AppState> {
   const sql = getSql();
   await ensureSchema();
 
-  const [locationRows, employeeRows, rateRows, shiftRows, paymentRows, dayNoteRows] = await Promise.all([
+  const [locationRows, employeeRows, rateRows, shiftRows, paymentRows, dayNoteRows, openingRows] = await Promise.all([
     sql`
       select id, name
       from locations
@@ -432,6 +445,12 @@ export async function getState(workspaceId: string): Promise<AppState> {
       from day_notes
       where workspace_id = ${workspaceId}
       order by work_date asc
+    `,
+    sql`
+      select employee_id, to_char(as_of, 'YYYY-MM-DD') as as_of, amount, comment, created_at
+      from openings
+      where workspace_id = ${workspaceId}
+      order by employee_id asc
     `,
   ]);
 
@@ -488,7 +507,44 @@ export async function getState(workspaceId: string): Promise<AppState> {
       comment: String(row.note ?? ''),
       updatedAt: new Date(String(row.updated_at)).toISOString(),
     })),
+    openings: openingRows.map((row): OpeningBalance => ({
+      employeeId: String(row.employee_id),
+      asOf: String(row.as_of),
+      amount: Number(row.amount),
+      comment: String(row.comment ?? ''),
+      createdAt: new Date(String(row.created_at)).toISOString(),
+    })),
   };
+}
+
+export async function setOpeningBalance(
+  workspaceId: string,
+  employeeId: string,
+  asOf: string,
+  amount: number,
+  comment: string,
+) {
+  const sql = getSql();
+  await ensureSchema();
+  await requireEmployee(sql, workspaceId, employeeId);
+  await sql`
+    insert into openings (workspace_id, employee_id, as_of, amount, comment)
+    values (${workspaceId}, ${employeeId}, ${asOf}, ${amount}, ${comment})
+    on conflict (workspace_id, employee_id) do update
+    set as_of = excluded.as_of,
+        amount = excluded.amount,
+        comment = excluded.comment
+  `;
+}
+
+export async function clearOpeningBalance(workspaceId: string, employeeId: string) {
+  const sql = getSql();
+  await ensureSchema();
+  await sql`
+    delete from openings
+    where workspace_id = ${workspaceId}
+      and employee_id = ${employeeId}
+  `;
 }
 
 export async function addEmployee(workspaceId: string, name: string, weekdayRate: number, weekendRate: number, color?: string) {
@@ -700,7 +756,19 @@ export async function deleteArchivedEmployee(workspaceId: string, employeeId: st
             from salary_payments as payment
             where payment.workspace_id = ${workspaceId}
               and payment.employee_id = employee.id
-          ), '[]'::jsonb)
+          ), '[]'::jsonb),
+          'opening', (
+            select jsonb_build_object(
+              'employeeId', opening.employee_id,
+              'asOf', to_char(opening.as_of, 'YYYY-MM-DD'),
+              'amount', opening.amount,
+              'comment', opening.comment,
+              'createdAt', opening.created_at
+            )
+            from openings as opening
+            where opening.workspace_id = ${workspaceId}
+              and opening.employee_id = employee.id
+          )
         ),
         now() + interval '40 seconds'
       from target_employee as employee
@@ -748,6 +816,13 @@ export async function restoreDeletedEmployee(workspaceId: string, undoToken: str
     kind: payment.kind,
     note: payment.comment,
   })));
+  const openingsJson = JSON.stringify(snapshot.opening ? [{
+    employee_id: snapshot.opening.employeeId,
+    as_of: snapshot.opening.asOf,
+    amount: snapshot.opening.amount,
+    comment: snapshot.opening.comment,
+    created_at: snapshot.opening.createdAt,
+  }] : []);
 
   await sql.transaction((transaction) => [
     transaction`
@@ -833,6 +908,21 @@ export async function restoreDeletedEmployee(workspaceId: string, undoToken: str
         note text
       )
       on conflict do nothing
+    `,
+    transaction`
+      insert into openings (workspace_id, employee_id, as_of, amount, comment, created_at)
+      select ${workspaceId}, item.employee_id, item.as_of, item.amount, item.comment, item.created_at
+      from jsonb_to_recordset(cast(${openingsJson} as jsonb)) as item(
+        employee_id text,
+        as_of date,
+        amount numeric,
+        comment text,
+        created_at timestamptz
+      )
+      on conflict (workspace_id, employee_id) do update
+      set as_of = excluded.as_of,
+          amount = excluded.amount,
+          comment = excluded.comment
     `,
     transaction`
       delete from employee_deletion_undos
@@ -1096,6 +1186,13 @@ export async function importWorkspaceState(workspaceId: string, value: unknown) 
     note: note.comment,
     updated_at: note.updatedAt,
   })));
+  const openingsJson = JSON.stringify((nextState.openings ?? []).map((opening) => ({
+    employee_id: opening.employeeId,
+    as_of: opening.asOf,
+    amount: opening.amount,
+    comment: opening.comment,
+    created_at: opening.createdAt,
+  })));
 
   await sql.transaction((transaction) => [
     transaction`
@@ -1105,6 +1202,7 @@ export async function importWorkspaceState(workspaceId: string, value: unknown) 
     transaction`delete from salary_payments where workspace_id = ${workspaceId}`,
     transaction`delete from shifts where workspace_id = ${workspaceId}`,
     transaction`delete from day_notes where workspace_id = ${workspaceId}`,
+    transaction`delete from openings where workspace_id = ${workspaceId}`,
     transaction`delete from employees where workspace_id = ${workspaceId}`,
     transaction`delete from locations where workspace_id = ${workspaceId}`,
     transaction`
@@ -1210,6 +1308,17 @@ export async function importWorkspaceState(workspaceId: string, value: unknown) 
         work_date date,
         note text,
         updated_at timestamptz
+      )
+    `,
+    transaction`
+      insert into openings (workspace_id, employee_id, as_of, amount, comment, created_at)
+      select ${workspaceId}, item.employee_id, item.as_of, item.amount, item.comment, item.created_at
+      from jsonb_to_recordset(cast(${openingsJson} as jsonb)) as item(
+        employee_id text,
+        as_of date,
+        amount numeric,
+        comment text,
+        created_at timestamptz
       )
     `,
   ]);
