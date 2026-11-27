@@ -1,5 +1,5 @@
 import { isValidPaymentAmount } from './paymentValidation';
-import { EMPLOYEE_COLOR_PALETTE, type AppState, type DayNote, type Employee, type EmployeeRateChange, type SalaryPayment, type Shift } from './types';
+import { EMPLOYEE_COLOR_PALETTE, type AppState, type DayNote, type Employee, type EmployeeRateChange, type OpeningBalance, type SalaryPayment, type Shift } from './types';
 
 export const BACKUP_FORMAT = 'pvz-android-backup';
 export const BACKUP_VERSION = 1;
@@ -11,6 +11,7 @@ const LIMITS = {
   shifts: 10_000,
   payments: 10_000,
   dayNotes: 5_000,
+  openings: 200,
 };
 
 export interface WorkspaceBackup {
@@ -88,6 +89,9 @@ export function normalizeImportedState(value: unknown): AppState {
   const dayNotesValue = value.dayNotes === undefined
     ? []
     : readArray(value.dayNotes, 'комментариев', LIMITS.dayNotes);
+  const openingsValue = value.openings === undefined
+    ? []
+    : readArray(value.openings, 'начальных сальдо', LIMITS.openings);
 
   const employees = employeesValue.map(normalizeEmployee);
   assertUnique(employees.map((employee) => employee.id), 'В копии повторяются сотрудники.');
@@ -95,6 +99,12 @@ export function normalizeImportedState(value: unknown): AppState {
   const shifts = shiftsValue.map((shift) => normalizeShift(shift, employeeIds));
   const payments = paymentsValue.map((payment) => normalizePayment(payment, employeeIds));
   const dayNotes = dayNotesValue.map(normalizeDayNote).filter((note) => note.comment.length > 0);
+  // Одна запись на сотрудника: при дублях в копии выигрывает последняя.
+  const openingsByEmployee = new Map<string, OpeningBalance>();
+  for (const opening of openingsValue.map((opening) => normalizeOpening(opening, employeeIds))) {
+    openingsByEmployee.set(opening.employeeId, opening);
+  }
+  const openings = [...openingsByEmployee.values()];
 
   assertUnique(shifts.map((shift) => shift.id), 'В копии повторяются смены.');
   assertUnique(
@@ -113,6 +123,35 @@ export function normalizeImportedState(value: unknown): AppState {
     shifts,
     payments,
     dayNotes,
+    openings,
+  };
+}
+
+function normalizeOpening(value: unknown, employeeIds: Set<string>): OpeningBalance {
+  if (!isRecord(value)) {
+    throw new InvalidBackupError('Некорректная запись начального сальдо.');
+  }
+
+  const employeeId = readId(value.employeeId, 'сотрудника в начальном сальдо');
+  if (!employeeIds.has(employeeId)) {
+    throw new InvalidBackupError('В начальном сальдо указан отсутствующий сотрудник.');
+  }
+
+  // Сумма может прийти строкой из JSON-правок руками: Number(x), отказ на
+  // NaN/бесконечности. Знак любой (переплата — минус), ноль допустим.
+  const amount = Number(value.amount);
+  if (!Number.isFinite(amount) || Math.abs(amount) > 100_000_000) {
+    throw new InvalidBackupError('В копии указана некорректная сумма начального сальдо.');
+  }
+
+  return {
+    employeeId,
+    asOf: readDate(value.asOf, 'начального сальдо'),
+    amount,
+    comment: typeof value.comment === 'string' ? value.comment.trim().slice(0, 80) : '',
+    createdAt: isValidTimestamp(value.createdAt)
+      ? new Date(value.createdAt).toISOString()
+      : new Date(0).toISOString(),
   };
 }
 

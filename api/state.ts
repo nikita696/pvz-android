@@ -8,11 +8,13 @@ import {
   addEmployee,
   addPayment,
   archiveEmployee,
+  clearOpeningBalance,
   restoreArchivedEmployee,
   deletePayment,
   deleteArchivedEmployee,
   getState,
   importWorkspaceState,
+  setOpeningBalance,
   requireWorkspaceSession,
   restoreDeletedEmployee,
   restoreDeletedPayment,
@@ -287,6 +289,36 @@ async function applyAction(workspaceId: string, body: ApiAction) {
     }
 
     await restoreDeletedPayment(workspaceId, undoToken);
+    return;
+  }
+
+  if (body.action === 'setOpeningBalance') {
+    const comment = typeof body.comment === 'string' ? body.comment.trim() : '';
+
+    // Сальдо — целое число рублей любого знака (переплата — минус, ноль
+    // допустим: «на эту дату мы в расчёте»). Дата может быть будущей:
+    // такое сальдо просто ещё не вступило в силу.
+    if (
+      !body.employeeId ||
+      !isValidIsoDate(body.asOf) ||
+      typeof body.amount !== 'number' ||
+      !Number.isInteger(body.amount) ||
+      Math.abs(body.amount) > 100_000_000 ||
+      comment.length > 80
+    ) {
+      throw new Error('BAD_REQUEST');
+    }
+
+    await setOpeningBalance(workspaceId, body.employeeId, body.asOf, body.amount, comment);
+    return;
+  }
+
+  if (body.action === 'clearOpeningBalance') {
+    if (!body.employeeId) {
+      throw new Error('BAD_REQUEST');
+    }
+
+    await clearOpeningBalance(workspaceId, body.employeeId);
     return;
   }
 

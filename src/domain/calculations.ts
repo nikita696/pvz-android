@@ -132,9 +132,26 @@ export function calculateSalary(
   // (employeeId, date) shift accrues, every payment and deduction counts in
   // full. No windows from the latest payment date, no checkpoint payment —
   // getLatestPaymentDate is informational only and takes no part here.
-  const employeeShifts = uniqueEmployeeShifts(state, employee.id).filter(
+  //
+  // Opening balance (wave B, Aya's scheme): the record in force is the one
+  // with asOf <= cutoff; a future asOf has not started yet and the ledger
+  // counts as if there were none. An opening in force cuts off the
+  // employee's OWN rows dated before asOf (the boundary day itself counts:
+  // the balance is stated at the start of that day) and seeds the balance:
+  // balance = opening + accrued − paid − deductions. Neighbours are never
+  // affected — getShiftFraction still sees every shift on a date.
+  const openingRecord =
+    (state.openings ?? []).find(
+      (opening) => opening.employeeId === employee.id && opening.asOf <= cutoffDate,
+    ) ?? null;
+  const asOf = openingRecord?.asOf ?? null;
+
+  const shiftsThroughCutoff = uniqueEmployeeShifts(state, employee.id).filter(
     (shift) => shift.date <= cutoffDate,
   );
+  const employeeShifts = asOf
+    ? shiftsThroughCutoff.filter((shift) => shift.date >= asOf)
+    : shiftsThroughCutoff;
 
   const workedShifts = employeeShifts.reduce(
     (sum, shift) => sum + getShiftFraction(state, shift),
@@ -146,36 +163,46 @@ export function calculateSalary(
     0,
   );
 
-  const paid = state.payments
-    .filter(
-      (payment) =>
-        payment.employeeId === employee.id &&
-        payment.kind === 'payment' &&
-        payment.paidAt <= cutoffDate,
-    )
+  const paymentsThroughCutoff = state.payments.filter(
+    (payment) => payment.employeeId === employee.id && payment.paidAt <= cutoffDate,
+  );
+  const countedPayments = asOf
+    ? paymentsThroughCutoff.filter((payment) => payment.paidAt >= asOf)
+    : paymentsThroughCutoff;
+
+  const paid = countedPayments
+    .filter((payment) => payment.kind === 'payment')
     .reduce((sum, payment) => sum + payment.amount, 0);
 
-  const deductions = state.payments
-    .filter(
-      (payment) =>
-        payment.employeeId === employee.id &&
-        payment.kind === 'deduction' &&
-        payment.paidAt <= cutoffDate,
-    )
+  const deductions = countedPayments
+    .filter((payment) => payment.kind === 'deduction')
     .reduce((sum, payment) => sum + payment.amount, 0);
 
   const paidAndDeductions = paid + deductions;
-  const balance = accrued - paid - deductions;
+  const opening = openingRecord ? openingRecord.amount : 0;
+  const balance = opening + accrued - paid - deductions;
 
   // rateGap (plan §9.1): the summary is not fully backed by rate history when
   // a shift through the cutoff predates the first history entry — its rate is
   // that entry applied backwards — or when the history is empty while shifts
-  // exist and the current-rate fallback had to be used.
+  // exist and the current-rate fallback had to be used. Only counted shifts
+  // are considered: an opening already settled the older ones, so their
+  // rates are no longer a risk.
   const rateHistory = sortedRateHistory(employee);
   const rateGap =
     employeeShifts.length > 0 &&
     (rateHistory.length === 0 ||
       employeeShifts.some((shift) => shift.date < rateHistory[0].effectiveFrom));
+
+  // openingSuspect: money moved before the book starts — a payment or
+  // deduction predates the employee's first shift and no opening in force
+  // explains it. With no shifts at all, any counted payment is suspect.
+  const firstShiftDate = getEmployeeFirstShiftDate(state, employee.id);
+  const openingSuspect =
+    !openingRecord &&
+    paymentsThroughCutoff.some(
+      (payment) => firstShiftDate === null || payment.paidAt < firstShiftDate,
+    );
 
   return {
     employeeId: employee.id,
@@ -189,6 +216,13 @@ export function calculateSalary(
     credit: Math.max(0, -balance),
     due: Math.max(0, balance),
     rateGap,
+    opening,
+    openingAsOf: openingRecord ? openingRecord.asOf : null,
+    ignoredBeforeOpening: {
+      shifts: openingRecord ? shiftsThroughCutoff.length - employeeShifts.length : 0,
+      payments: openingRecord ? paymentsThroughCutoff.length - countedPayments.length : 0,
+    },
+    openingSuspect,
   };
 }
 

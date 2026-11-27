@@ -57,12 +57,30 @@ export interface DayNote {
   updatedAt: string;
 }
 
+/**
+ * Начальное сальдо сотрудника (схема Айи, волна B): одна запись на
+ * сотрудника (upsert). Сальдо задано на НАЧАЛО дня asOf и отсекает всю
+ * историю до asOf: смены, выплаты и удержания раньше asOf в расчёт не
+ * входят. Знак любой: + мы должны человеку, − переплата/аванс.
+ * Отдельная сущность, а не PaymentKind: у выплаты знак всегда «минус»,
+ * а сальдо ещё и отсекает историю — payments об исключениях не знают.
+ */
+export interface OpeningBalance {
+  employeeId: string;
+  asOf: string;
+  amount: number;
+  comment: string;
+  createdAt: string;
+}
+
 export interface AppState {
   location: Location;
   employees: Employee[];
   shifts: Shift[];
   payments: SalaryPayment[];
   dayNotes: DayNote[];
+  /** Optional: легаси-состояние без поля трактуется как []. */
+  openings?: OpeningBalance[];
 }
 
 export interface SalarySummary {
@@ -81,8 +99,25 @@ export interface SalarySummary {
    * shift on/before the cutoff predates the first rate-history entry (its
    * rate is that entry applied backwards), or the history is empty while
    * shifts exist. Clears once a human adds a proper base entry.
+   * With an opening balance only shifts on/after asOf are considered:
+   * the opening already settled the older ones.
    */
   rateGap: boolean;
+  /** Opening balance amount in force at the cutoff; 0 when none applies. */
+  opening: number;
+  /** asOf of the opening in force; null when none applies at the cutoff. */
+  openingAsOf: string | null;
+  /**
+   * Ledger rows the opening cut off (dated before asOf, through the
+   * cutoff): UI shows «N смен и M выплат до сальдо не считаются».
+   */
+  ignoredBeforeOpening: { shifts: number; payments: number };
+  /**
+   * True when there is no opening in force but a payment/deduction is
+   * dated before the employee's first shift — history predates the book
+   * (e.g. money moved off-app). UI prompts to enter the opening balance.
+   */
+  openingSuspect: boolean;
 }
 
 export type ApiAction =
@@ -115,4 +150,6 @@ export type ApiAction =
   | { action: 'restoreArchivedEmployee'; employeeId: string }
   | { action: 'deleteEmployee'; employeeId: string; undoToken?: string }
   | { action: 'restoreDeletedEmployee'; undoToken: string }
+  | { action: 'setOpeningBalance'; employeeId: string; asOf: string; amount: number; comment?: string }
+  | { action: 'clearOpeningBalance'; employeeId: string }
   | { action: 'importState'; state: AppState };

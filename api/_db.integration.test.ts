@@ -295,3 +295,85 @@ describe('api/_db на PGlite (волна A, итерация 2)', () => {
     expect(day(payment?.paidAt)).toBe('2026-05-10');
   }, 60_000);
 });
+
+describe('api/_db на PGlite (волна B: openings)', () => {
+  it('B1: setOpeningBalance — upsert по сотруднику, clearOpeningBalance удаляет', async () => {
+    const workspaceId = 'ws-opening-b1';
+    await seedWorkspace(workspaceId);
+    await db.importWorkspaceState(workspaceId, makeState([makeEmployee({ id: 'emp-open' })]));
+
+    await db.setOpeningBalance(workspaceId, 'emp-open', '2026-11-23', 0, 'полный расчёт 22.11');
+    let loaded = await db.getState(workspaceId);
+    expect(loaded.openings).toHaveLength(1);
+    expect(loaded.openings?.[0]).toMatchObject({
+      employeeId: 'emp-open',
+      amount: 0,
+      comment: 'полный расчёт 22.11',
+    });
+    expect(day(loaded.openings?.[0]?.asOf)).toBe('2026-11-23');
+
+    // Вторая запись того же сотрудника — не дубль, а замена (upsert).
+    await db.setOpeningBalance(workspaceId, 'emp-open', '2026-11-24', -1500, 'аванс');
+    loaded = await db.getState(workspaceId);
+    expect(loaded.openings).toHaveLength(1);
+    expect(loaded.openings?.[0]).toMatchObject({ amount: -1500, comment: 'аванс' });
+    expect(day(loaded.openings?.[0]?.asOf)).toBe('2026-11-24');
+
+    await db.clearOpeningBalance(workspaceId, 'emp-open');
+    loaded = await db.getState(workspaceId);
+    expect(loaded.openings).toEqual([]);
+  }, 60_000);
+
+  it('B2: importWorkspaceState переносит openings туда-обратно', async () => {
+    const workspaceId = 'ws-opening-b2';
+    await seedWorkspace(workspaceId);
+
+    const state: AppState = {
+      ...makeState([makeEmployee({ id: 'emp-imp' })]),
+      openings: [
+        {
+          employeeId: 'emp-imp',
+          asOf: '2026-09-10',
+          amount: 7000,
+          comment: 'перенос из тетради',
+          createdAt: '2026-09-10T00:00:00.000Z',
+        },
+      ],
+    };
+    await db.importWorkspaceState(workspaceId, state);
+
+    const loaded = await db.getState(workspaceId);
+    expect(loaded.openings).toHaveLength(1);
+    expect(loaded.openings?.[0]).toMatchObject({
+      employeeId: 'emp-imp',
+      amount: 7000,
+      comment: 'перенос из тетради',
+    });
+    expect(day(loaded.openings?.[0]?.asOf)).toBe('2026-09-10');
+  }, 60_000);
+
+  it('B3: deleteArchivedEmployee уносит opening, restoreDeletedEmployee возвращает', async () => {
+    const workspaceId = 'ws-opening-b3';
+    const employeeId = 'emp-del-open';
+    const undoToken = 'undo-token-b3';
+    await seedWorkspace(workspaceId);
+    await db.importWorkspaceState(
+      workspaceId,
+      makeState([makeEmployee({ id: employeeId, active: false })]),
+    );
+    await db.setOpeningBalance(workspaceId, employeeId, '2026-11-23', 5000, 'долг за август');
+
+    // Undo живёт 40 секунд — delete и restore подряд, в одном тесте.
+    await db.deleteArchivedEmployee(workspaceId, employeeId, undoToken);
+    const afterDelete = await db.getState(workspaceId);
+    expect(afterDelete.employees.find((employee) => employee.id === employeeId)).toBeUndefined();
+    expect(afterDelete.openings).toEqual([]);
+
+    await db.restoreDeletedEmployee(workspaceId, undoToken);
+    const restored = await db.getState(workspaceId);
+    expect(restored.employees.find((employee) => employee.id === employeeId)).toBeDefined();
+    expect(restored.openings).toHaveLength(1);
+    expect(restored.openings?.[0]).toMatchObject({ employeeId, amount: 5000, comment: 'долг за август' });
+    expect(day(restored.openings?.[0]?.asOf)).toBe('2026-11-23');
+  }, 60_000);
+});
