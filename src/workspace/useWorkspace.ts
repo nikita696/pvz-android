@@ -7,9 +7,11 @@ import { isoDateFromLocalDate } from '../domain/calculations';
 import type { ApiAction, AppState } from '../domain/types';
 import { clearSessionToken, getStoredSessionToken, saveSessionToken } from '../sessionToken';
 
+import { clearSnapshot, loadSnapshot, saveSnapshot } from './snapshot';
+
 type Session =
   | { status: 'loading' | 'invite' | 'unavailable' }
-  | { status: 'ready'; token: string; state: AppState };
+  | { status: 'ready'; token: string; state: AppState; savedAt?: number };
 
 export type Mutate = (action: ApiAction) => Promise<boolean>;
 
@@ -31,11 +33,16 @@ export function useWorkspace() {
     setError('');
     try {
       const next = await task();
+      if (next.status === 'ready' && !next.savedAt) {
+        // A local cache failure must not turn a confirmed payment into a retry.
+        await saveSnapshot(next.token, next.state).catch(() => {});
+      }
       setSession(next);
-      setNeedsRefresh(false);
+      setNeedsRefresh(next.status === 'ready' && !!next.savedAt);
       return true;
     } catch (reason) {
-      if (mode !== 'invite' && reason instanceof ApiRequestError && reason.status === 401) {
+      if (mode !== 'invite' && reason instanceof ApiRequestError && reason.status === 401 && reason.code === 'UNAUTHORIZED') {
+        try { clearSnapshot(); } catch { /* storage unavailable */ }
         setSession({ status: 'invite' });
         setNeedsRefresh(false);
         await clearSessionToken().catch(() => setError('Не удалось очистить старый сеанс.'));
@@ -46,7 +53,7 @@ export function useWorkspace() {
         }
         // A connection may drop after a POST has committed. Never replay it.
         const uncertain = mode === 'write' &&
-          (!(reason instanceof ApiRequestError) || !reason.status || reason.status >= 500);
+          (!(reason instanceof ApiRequestError) || !reason.status || reason.status === 401 || reason.status >= 500);
         if (uncertain || (mode === 'read' && session.status === 'ready')) setNeedsRefresh(true);
         setError(uncertain ? 'Нет подтверждения. Обновите данные и проверьте запись перед повтором.' : message);
       }
@@ -61,11 +68,26 @@ export function useWorkspace() {
     return request(async () => {
       const token = session.status === 'ready' ? session.token : await getStoredSessionToken();
       if (!token) return { status: 'invite' };
-      return { status: 'ready', token, state: await fetchState(token) };
+      try {
+        return { status: 'ready', token, state: await fetchState(token) };
+      } catch (error) {
+        if (session.status !== 'ready' && error instanceof ApiRequestError &&
+            (!error.status || error.status >= 500)) {
+          const copy = await loadSnapshot(token);
+          if (copy) return { status: 'ready', token, state: copy.state, savedAt: copy.asOf };
+        }
+        throw error;
+      }
     }, 'read');
   }
 
   useEffect(() => { void refresh(); }, []);
+
+  const wasOffline = useRef(offline);
+  useEffect(() => {
+    if (wasOffline.current && !offline && session.status !== 'invite') void refresh();
+    wasOffline.current = offline;
+  }, [offline]);
 
   async function connect(code: string) {
     if (!code.trim()) {
@@ -96,7 +118,7 @@ export function useWorkspace() {
   };
 
   return {
-    session, busy, offline, error, needsRefresh, connect, refresh, mutate,
+    session, busy, offline, error, needsRefresh: needsRefresh || offline, connect, refresh, mutate,
     clearError: () => { if (!needsRefresh) setError(''); },
   };
 }

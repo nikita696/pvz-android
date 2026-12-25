@@ -94,6 +94,13 @@ function Workspace({ state, connection }: { state: AppState; connection: Connect
       <View style={styles.shell}>
         <Header name={state.location.name} connection={connection}
           onOpen={next => { clearError(); setEditor(next); }} />
+        {connection.session.status === 'ready' && !!connection.session.savedAt && (
+          <View style={styles.cached} testID="cached-snapshot" accessibilityLiveRegion="polite">
+            <Text style={ui.caption}>Только просмотр · Данные на {new Date(connection.session.savedAt).toLocaleString('ru-RU', {
+              day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+            })}</Text>
+          </View>
+        )}
         {!!error && !editor && <Notice text={error} />}
         <ScrollView key={tab} style={ui.grow} contentContainerStyle={[styles.page, width < 360 && styles.narrow]}
           keyboardShouldPersistTaps="handled">
@@ -172,6 +179,7 @@ const styles = StyleSheet.create({
   store: { width: 40, height: 40, borderRadius: 14, backgroundColor: colors.green,
     alignItems: 'center', justifyContent: 'center' },
   page: { padding: 14, gap: 12, paddingBottom: 22 },
+  cached: { paddingHorizontal: 14, paddingVertical: 8, backgroundColor: '#FFF3D8' },
   narrow: { paddingHorizontal: 12, paddingTop: 8, gap: 9 },
   tabs: { flexDirection: 'row', backgroundColor: colors.paper, borderTopWidth: 1, borderColor: colors.line },
   tab: { flex: 1, gap: 3, alignItems: 'center', paddingVertical: 7 },
