@@ -33,7 +33,7 @@ export async function fetchState(token: string): Promise<AppState> {
     throw new ApiRequestError(await getApiError(response), response.status, await getApiCode(response));
   }
 
-  return response.json() as Promise<AppState>;
+  return readState(await response.json());
 }
 
 export async function sendAction(token: string, action: ApiAction): Promise<AppState> {
@@ -47,7 +47,7 @@ export async function sendAction(token: string, action: ApiAction): Promise<AppS
     throw new ApiRequestError(await getApiError(response), response.status, await getApiCode(response));
   }
 
-  return response.json() as Promise<AppState>;
+  return readState(await response.json());
 }
 
 export async function claimInvite(code: string): Promise<WorkspacePayload> {
@@ -61,7 +61,25 @@ export async function claimInvite(code: string): Promise<WorkspacePayload> {
     throw new ApiRequestError(await getApiError(response), response.status, await getApiCode(response));
   }
 
-  return response.json() as Promise<WorkspacePayload>;
+  const payload = await response.json() as WorkspacePayload;
+  if (!payload || typeof payload.token !== 'string' || !payload.token.trim()) {
+    throw new Error('Не удалось получить код подключения от сервера.');
+  }
+  return { token: payload.token, state: readState(payload.state) };
+}
+
+// A malformed HTTP 200 must never replace the last valid snapshot, or be
+// exported as a valid backup. Do not normalize live data through the importer.
+function readState(state: AppState): AppState {
+  if (
+    typeof state?.location?.name !== 'string' ||
+    !Array.isArray(state.employees) ||
+    !Array.isArray(state.shifts) ||
+    !Array.isArray(state.payments) ||
+    !Array.isArray(state.dayNotes) ||
+    (state.openings !== undefined && !Array.isArray(state.openings))
+  ) throw new Error('Сервер вернул неполные данные. Обновите их ещё раз.');
+  return state;
 }
 
 function getAuthHeaders(token: string) {

@@ -1,252 +1,137 @@
-import { Download, Upload } from 'lucide-react-native';
-import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-
-import { EMPLOYEE_COLOR_PALETTE, type Employee } from '../domain/types';
-import { appFont, colors } from '../ui/theme';
-import { Dialog, EmptyState, Notice } from './primitives';
+import { Check, Download, Upload } from 'lucide-react-native';
+import { useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useWorkspaceData } from '../workspace/Workspace';
+import { exportWorkspaceBackup, pickWorkspaceBackup } from '../backupFile';
+import type { WorkspaceBackup } from '../domain/backup';
+import { EMPLOYEE_COLOR_PALETTE } from '../domain/types';
+import { colors, ui } from '../ui/theme';
 import { EmployeeAvatar } from './EmployeeAvatar';
+import { Button, Field, Notice, SaveButton, Sheet, Stat } from './primitives';
 
-type SettingsDialogProps = {
-  visible: boolean;
-  employees: Employee[];
-  busy: boolean;
-  message: string;
-  error: string;
-  onClose: () => void;
-  onColorChange: (employeeId: string, color: string) => void;
-  onExport: () => void;
-  onImport: () => void;
-};
+export function LocationEditor({ onClose }: { onClose: () => void }) {
+  const { state, mutate } = useWorkspaceData();
+  const [name, setName] = useState(state.location.name);
 
-export function SettingsDialog({
-  visible,
-  employees,
-  busy,
-  message,
-  error,
-  onClose,
-  onColorChange,
-  onExport,
-  onImport,
-}: SettingsDialogProps) {
+  async function save() {
+    if (name.trim() && await mutate({ action: 'updateLocation', name: name.trim() })) onClose();
+  }
   return (
-    <Dialog visible={visible} title="Настройки" onClose={onClose}>
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
-        {error ? <Notice text={error} /> : null}
-        {message ? (
-          <View style={styles.successNotice}>
-            <Text style={styles.successText}>{message}</Text>
-          </View>
-        ) : null}
+    <Sheet title="Название ПВЗ" onClose={onClose}
+      footer={<SaveButton label="Сохранить" testID="save-location" disabled={!name.trim()} onPress={save} />}>
+      <Field label="Название" testID="location-name" value={name} onChangeText={setName} maxLength={120} />
+    </Sheet>
+  );
+}
 
-        <View style={styles.section}>
-          <View style={styles.sectionTitleGroup}>
-            <Text style={styles.sectionTitle}>Цвета сотрудников</Text>
-            <Text style={styles.sectionHint}>Цвет сохраняется в Neon и виден на всех устройствах этого ПВЗ.</Text>
-          </View>
+const colorNames = ['Фиолетовый', 'Бирюзовый', 'Оранжевый', 'Синий', 'Красный', 'Розовый', 'Зелёный'];
 
-          {employees.length ? (
-            <View style={styles.employeeList}>
-              {employees.map((employee) => (
-                <View key={employee.id} style={styles.employeeRow}>
-                  <View style={styles.employeeIdentity}>
-                    <EmployeeAvatar
-                      name={employee.name}
-                      color={employee.color}
-                      size="medium"
-                      muted={!employee.active}
-                    />
-                    <View style={styles.employeeText}>
-                      <Text style={styles.employeeName} numberOfLines={1}>{employee.name}</Text>
-                      {!employee.active ? <Text style={styles.archivedLabel}>В архиве</Text> : null}
-                    </View>
-                  </View>
-                  <View style={styles.palette}>
-                    {EMPLOYEE_COLOR_PALETTE.map((color) => {
-                      const selected = employee.color.toLowerCase() === color.toLowerCase();
+export function SettingsDialog({ onClose }: { onClose: () => void }) {
+  const { state, busy, mutate, clearError, needsRefresh } = useWorkspaceData();
+  const [pending, setPending] = useState<WorkspaceBackup | null>(null);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const disabled = busy || exporting || needsRefresh;
 
-                      return (
-                        <Pressable
-                          key={color}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Цвет ${color} для ${employee.name}`}
-                          disabled={busy}
-                          hitSlop={7}
-                          style={[
-                            styles.colorButton,
-                            { backgroundColor: color },
-                            selected && styles.colorButtonSelected,
-                          ]}
-                          onPress={() => onColorChange(employee.id, color)}
-                          testID={`employee-color-${employee.id}-${color}`}
-                        />
-                      );
-                    })}
-                  </View>
-                </View>
-              ))}
-            </View>
-          ) : (
-            <EmptyState text="Добавь сотрудника, чтобы настроить его цвет." />
-          )}
+  function reset() {
+    clearError();
+    setError('');
+    setMessage('');
+  }
+
+  async function download() {
+    reset();
+    setExporting(true);
+    try {
+      const file = await exportWorkspaceBackup(state);
+      setMessage(`Копия ${file} подготовлена.`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Не удалось сохранить копию.');
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function chooseFile() {
+    reset();
+    try {
+      setPending(await pickWorkspaceBackup());
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Не удалось прочитать копию.');
+    }
+  }
+
+  async function restore() {
+    if (pending && await mutate({ action: 'importState', state: pending.state })) {
+      setPending(null);
+      setMessage('Резервная копия восстановлена. Предыдущее состояние сохранено в Neon.');
+    }
+  }
+
+  if (pending) {
+    const next = pending.state;
+    return (
+      <Sheet title="Восстановить копию?" onClose={() => setPending(null)}
+        footer={<SaveButton danger label="Заменить данные" testID="confirm-import-backup" onPress={restore} />}>
+        <Notice tone="warning" text={`Все данные пункта «${state.location.name}» будут заменены для всей команды. Сервер сохранит предыдущую версию.`} />
+        <View style={ui.inset}>
+          <Text style={ui.strong}>{next.location.name}</Text>
+          <Text style={ui.muted}>{new Date(pending.exportedAt).toLocaleString('ru-RU')}</Text>
+          <Stat label="Сотрудники" value={String(next.employees.length)} />
+          <Stat label="Смены" value={String(next.shifts.length)} />
+          <Stat label="Выплаты и удержания" value={String(next.payments.length)} />
+          <Stat label="Комментарии" value={String(next.dayNotes.length)} />
+          <Stat label="Начальные сальдо" value={String(next.openings?.length ?? 0)} />
         </View>
-
-        <View style={styles.section}>
-          <View style={styles.sectionTitleGroup}>
-            <Text style={styles.sectionTitle}>Резервная копия</Text>
-            <Text style={styles.sectionHint}>
-              Экспорт сохраняет сотрудников, смены, выплаты и комментарии в JSON-файл на устройстве.
-            </Text>
+      </Sheet>
+    );
+  }
+  return (
+    <Sheet title="Настройки" onClose={onClose}>
+      <Text style={ui.strong}>Резервная копия</Text>
+      <Button label="Скачать копию" icon={Download} tone="secondary" disabled={disabled} onPress={download} testID="export-backup" />
+      <Button label="Восстановить из файла" icon={Upload} tone="quiet" disabled={disabled} onPress={chooseFile} testID="import-backup" />
+      {!!error && <Notice text={error} />}
+      {!!message && <Notice tone="success" text={message} />}
+      {!!state.employees.length && (
+        <>
+          <View style={ui.divider} />
+          <Text style={ui.strong}>Цвета сотрудников</Text>
+        </>
+      )}
+      {state.employees.map(employee => (
+        <View key={employee.id} style={ui.tight}>
+          <View style={ui.row}>
+            <EmployeeAvatar employee={employee} size={30} />
+            <Text style={[ui.body, ui.grow]}>{employee.name}{!employee.active && ' · архив'}</Text>
           </View>
-          <Pressable
-            accessibilityRole="button"
-            disabled={busy}
-            style={[styles.backupButton, busy && styles.disabled]}
-            onPress={onExport}
-            testID="export-backup"
-          >
-            <Download size={18} color={colors.text} />
-            <Text style={styles.backupButtonText}>Скачать резервную копию</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            disabled={busy}
-            style={[styles.backupButton, busy && styles.disabled]}
-            onPress={onImport}
-            testID="import-backup"
-          >
-            <Upload size={18} color={colors.text} />
-            <Text style={styles.backupButtonText}>Загрузить резервную копию</Text>
-          </Pressable>
-          <Text style={styles.restoreHint}>
-            Перед восстановлением приложение покажет состав файла. Текущая база будет сохранена в Neon как страховочная копия.
-          </Text>
+          <View style={styles.palette}>
+            {EMPLOYEE_COLOR_PALETTE.map((color, index) => {
+              const selected = employee.color.toLowerCase() === color;
+              return (
+                <Pressable key={color} accessibilityRole="button" accessibilityState={{ selected }}
+                  accessibilityLabel={`${colorNames[index]} · ${employee.name}`}
+                  testID={`employee-color-${employee.id}-${color}`} disabled={disabled}
+                  style={styles.target} onPress={() => {
+                    reset();
+                    if (!selected) void mutate({ action: 'updateEmployeeColor', employeeId: employee.id, color });
+                  }}>
+                  <View style={[styles.sample, { backgroundColor: color }]}>
+                    {selected && <Check color={colors.paper} strokeWidth={3} size={18} />}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
-      </ScrollView>
-    </Dialog>
+      ))}
+    </Sheet>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: {
-    maxHeight: 560,
-  },
-  content: {
-    gap: 18,
-    paddingBottom: 4,
-  },
-  section: {
-    gap: 10,
-  },
-  sectionTitleGroup: {
-    gap: 3,
-  },
-  sectionTitle: {
-    fontFamily: appFont,
-    color: colors.text,
-    fontSize: 16,
-    lineHeight: 21,
-    fontWeight: '900',
-  },
-  sectionHint: {
-    fontFamily: appFont,
-    color: colors.muted,
-    fontSize: 12,
-    lineHeight: 17,
-    fontWeight: '600',
-  },
-  employeeList: {
-    gap: 9,
-  },
-  employeeRow: {
-    borderRadius: 14,
-    padding: 12,
-    backgroundColor: colors.panelSoft,
-    borderWidth: 1,
-    borderColor: colors.border,
-    gap: 10,
-  },
-  employeeIdentity: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  employeeText: {
-    flex: 1,
-    minWidth: 0,
-  },
-  employeeName: {
-    fontFamily: appFont,
-    color: colors.text,
-    fontSize: 15,
-    lineHeight: 19,
-    fontWeight: '900',
-  },
-  archivedLabel: {
-    fontFamily: appFont,
-    color: colors.muted,
-    fontSize: 10,
-    lineHeight: 13,
-    fontWeight: '700',
-  },
-  palette: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 4,
-  },
-  colorButton: {
-    width: 28,
-    height: 28,
-    borderRadius: 9,
-    borderWidth: 2,
-    borderColor: 'transparent',
-  },
-  colorButtonSelected: {
-    borderColor: colors.text,
-    borderWidth: 3,
-  },
-  backupButton: {
-    minHeight: 48,
-    borderRadius: 24,
-    paddingHorizontal: 16,
-    backgroundColor: colors.panelSoft,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  backupButtonText: {
-    fontFamily: appFont,
-    color: colors.text,
-    fontSize: 13,
-    lineHeight: 17,
-    fontWeight: '900',
-  },
-  restoreHint: {
-    fontFamily: appFont,
-    color: colors.muted,
-    fontSize: 11,
-    lineHeight: 16,
-    fontWeight: '600',
-  },
-  successNotice: {
-    borderRadius: 8,
-    padding: 12,
-    backgroundColor: colors.accentSoft,
-    borderWidth: 1,
-    borderColor: colors.accent,
-  },
-  successText: {
-    fontFamily: appFont,
-    color: colors.accentStrong,
-    fontSize: 12,
-    lineHeight: 17,
-    fontWeight: '800',
-  },
-  disabled: {
-    opacity: 0.55,
-  },
+  palette: { flexDirection: 'row', justifyContent: 'space-between' },
+  target: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  sample: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
 });

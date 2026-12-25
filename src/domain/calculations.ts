@@ -1,3 +1,4 @@
+import { indexLedger } from './ledgerIndex';
 import type { AppState, Employee, EmployeeRateChange, SalarySummary, Shift } from './types';
 
 export function monthKeyFromDate(date: Date): string {
@@ -38,38 +39,14 @@ export function getShiftFraction(state: AppState, shift: Shift): number {
   return employeeIdsOnDate.size > 0 ? 1 / employeeIdsOnDate.size : 1;
 }
 
-/** One shift per unique (employeeId, date) pair — duplicates collapse to one. */
-function uniqueEmployeeShifts(state: AppState, employeeId: string): Shift[] {
-  const seenDates = new Set<string>();
-  const unique: Shift[] = [];
-
-  for (const shift of state.shifts) {
-    if (shift.employeeId !== employeeId || seenDates.has(shift.date)) {
-      continue;
-    }
-    seenDates.add(shift.date);
-    unique.push(shift);
-  }
-
-  return unique;
-}
-
 export function getEmployeeMonthShiftCounts(
   state: AppState,
   employeeId: string,
   month: string,
   cutoffDate = isoDateFromLocalDate(),
 ): { total: number; worked: number } {
-  const monthShifts = uniqueEmployeeShifts(state, employeeId).filter((shift) =>
-    isInMonth(shift.date, month),
-  );
-
-  return {
-    total: monthShifts.reduce((sum, shift) => sum + getShiftFraction(state, shift), 0),
-    worked: monthShifts
-      .filter((shift) => shift.date <= cutoffDate)
-      .reduce((sum, shift) => sum + getShiftFraction(state, shift), 0),
-  };
+  const { worked, total } = shiftStats(indexLedger(state), employeeId, month, cutoffDate);
+  return { worked, total };
 }
 
 export function getEmployeeWorkedShiftCount(
@@ -77,9 +54,27 @@ export function getEmployeeWorkedShiftCount(
   employeeId: string,
   cutoffDate = isoDateFromLocalDate(),
 ): number {
-  return uniqueEmployeeShifts(state, employeeId)
-    .filter((shift) => shift.date <= cutoffDate)
-    .reduce((sum, shift) => sum + getShiftFraction(state, shift), 0);
+  return shiftStats(indexLedger(state), employeeId, cutoffDate.slice(0, 7), cutoffDate).lifetime;
+}
+
+export function shiftStats(
+  index: ReturnType<typeof indexLedger>,
+  employeeId: string,
+  month: string,
+  cutoffDate: string,
+) {
+  let total = 0;
+  let worked = 0;
+  let lifetime = 0;
+  for (const shift of index.shifts.get(employeeId) ?? []) {
+    const share = index.fraction(shift.date);
+    if (shift.date <= cutoffDate) lifetime += share;
+    if (isInMonth(shift.date, month)) {
+      total += share;
+      if (shift.date <= cutoffDate) worked += share;
+    }
+  }
+  return { total, worked, lifetime };
 }
 
 export function getEmployeeFirstShiftDate(state: AppState, employeeId: string): string | null {
@@ -127,7 +122,15 @@ export function calculateSalary(
   // month is kept in the public signature for compatibility. Payroll is a
   // continuous ledger and must not reset when the calendar month changes.
   void month;
+  return summarizeEmployee(state, employee, cutoffDate, indexLedger(state));
+}
 
+function summarizeEmployee(
+  state: AppState,
+  employee: Employee,
+  cutoffDate: string,
+  index: ReturnType<typeof indexLedger>,
+): SalarySummary {
   // Ledger over the whole period through the cutoff: every unique
   // (employeeId, date) shift accrues, every payment and deduction counts in
   // full. No windows from the latest payment date, no checkpoint payment —
@@ -146,7 +149,7 @@ export function calculateSalary(
     ) ?? null;
   const asOf = openingRecord?.asOf ?? null;
 
-  const shiftsThroughCutoff = uniqueEmployeeShifts(state, employee.id).filter(
+  const shiftsThroughCutoff = (index.shifts.get(employee.id) ?? []).filter(
     (shift) => shift.date <= cutoffDate,
   );
   const employeeShifts = asOf
@@ -154,17 +157,18 @@ export function calculateSalary(
     : shiftsThroughCutoff;
 
   const workedShifts = employeeShifts.reduce(
-    (sum, shift) => sum + getShiftFraction(state, shift),
+    (sum, shift) => sum + index.fraction(shift.date),
     0,
   );
 
+  const rateHistory = sortedRateHistory(employee);
   const accrued = employeeShifts.reduce(
-    (sum, shift) => sum + getEmployeeShiftRate(employee, shift.date) * getShiftFraction(state, shift),
+    (sum, shift) => sum + shiftRate(employee, shift.date, rateHistory) * index.fraction(shift.date),
     0,
   );
 
-  const paymentsThroughCutoff = state.payments.filter(
-    (payment) => payment.employeeId === employee.id && payment.paidAt <= cutoffDate,
+  const paymentsThroughCutoff = (index.payments.get(employee.id) ?? []).filter(
+    (payment) => payment.paidAt <= cutoffDate,
   );
   const countedPayments = asOf
     ? paymentsThroughCutoff.filter((payment) => payment.paidAt >= asOf)
@@ -188,7 +192,6 @@ export function calculateSalary(
   // exist and the current-rate fallback had to be used. Only counted shifts
   // are considered: an opening already settled the older ones, so their
   // rates are no longer a risk.
-  const rateHistory = sortedRateHistory(employee);
   const rateGap =
     employeeShifts.length > 0 &&
     (rateHistory.length === 0 ||
@@ -197,7 +200,7 @@ export function calculateSalary(
   // openingSuspect: money moved before the book starts — a payment or
   // deduction predates the employee's first shift and no opening in force
   // explains it. With no shifts at all, any counted payment is suspect.
-  const firstShiftDate = getEmployeeFirstShiftDate(state, employee.id);
+  const firstShiftDate = index.firstDate.get(employee.id) ?? null;
   const openingSuspect =
     !openingRecord &&
     paymentsThroughCutoff.some(
@@ -226,15 +229,29 @@ export function calculateSalary(
   };
 }
 
+export function calculatePayroll(state: AppState, cutoffDate: string) {
+  const index = indexLedger(state);
+  const rows = state.employees.map(employee => ({
+    employee,
+    salary: summarizeEmployee(state, employee, cutoffDate, index),
+  }));
+  return {
+    index,
+    rows,
+    total: rows.reduce((sum, row) => sum + row.salary.due, 0),
+    archived: rows.reduce((sum, row) => sum + (row.employee.active ? 0 : row.salary.due), 0),
+  };
+}
+
+export type Payroll = ReturnType<typeof calculatePayroll>;
+
 export function calculateTotalDue(
   state: AppState,
   month: string,
   cutoffDate = isoDateFromLocalDate(),
 ): number {
-  return state.employees.reduce(
-    (sum, employee) => sum + calculateSalary(state, employee, month, cutoffDate).due,
-    0,
-  );
+  void month;
+  return calculatePayroll(state, cutoffDate).total;
 }
 
 /** Архивная составляющая итога: долг по !active сотрудникам, входящий в calculateTotalDue. */
@@ -243,9 +260,8 @@ export function calculateArchivedTotalDue(
   month: string,
   cutoffDate = isoDateFromLocalDate(),
 ): number {
-  return state.employees
-    .filter((employee) => !employee.active)
-    .reduce((sum, employee) => sum + calculateSalary(state, employee, month, cutoffDate).due, 0);
+  void month;
+  return calculatePayroll(state, cutoffDate).archived;
 }
 
 export function getShiftCountByDate(state: AppState, date: string): number {
@@ -279,8 +295,7 @@ export function sortedRateHistory(employee: Employee): EmployeeRateChange[] {
  * earliest effectiveFrom, the later source entry, i.e. the one in force from
  * that date on. Returns null only when the history is empty/absent.
  */
-function resolveRateChange(employee: Employee, date: string): EmployeeRateChange | null {
-  const history = sortedRateHistory(employee);
+function resolveRateChange(history: EmployeeRateChange[], date: string): EmployeeRateChange | null {
   if (history.length === 0) {
     return null;
   }
@@ -301,10 +316,14 @@ function resolveRateChange(employee: Employee, date: string): EmployeeRateChange
 }
 
 export function getEmployeeShiftRate(employee: Employee, date: string): number {
+  return shiftRate(employee, date, sortedRateHistory(employee));
+}
+
+function shiftRate(employee: Employee, date: string, history: EmployeeRateChange[]) {
   // With a non-empty history the calculator never starts from the current
   // cached rates: the resolved history entry alone decides. The cache is
   // only the fallback for an empty/absent history.
-  const change = resolveRateChange(employee, date);
+  const change = resolveRateChange(history, date);
   const weekdayRate = change ? change.weekdayRate : (employee.weekdayRate ?? employee.dailyRate);
   const weekendRate = change ? change.weekendRate : (employee.weekendRate ?? employee.dailyRate);
 

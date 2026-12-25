@@ -1,263 +1,99 @@
-import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-
-import {
-  chunkWeeks,
-  getCalendarDays,
-  getDayOffInfo,
-  getShiftEmployeesByDate,
-} from '../domain/calendar';
-import { TODAY } from '../domain/seed';
-import type { AppState } from '../domain/types';
-import { appFont, colors } from '../ui/theme';
+import { memo, useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { chunkWeeks, getCalendarDays, getDayOffInfo } from '../domain/calendar';
+import type { Payroll } from '../domain/calculations';
+import type { Employee } from '../domain/types';
+import { dayTitle } from '../ui/format';
+import { colors, ui } from '../ui/theme';
 import { EmployeeAvatar } from './EmployeeAvatar';
 
-const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
-type CalendarGridProps = {
-  month: string;
-  state: AppState;
+export const CalendarGrid = memo(function CalendarGrid({ date, today, index, employees, onSelect }: {
+  date: string; today: string; index: Payroll['index']; employees: Employee[];
   onSelect: (date: string) => void;
-};
-
-export function CalendarGrid({ month, state, onSelect }: CalendarGridProps) {
-  const days = getCalendarDays(month);
-  const weeks = chunkWeeks(days);
-  const [hoveredDay, setHoveredDay] = useState<{ date: string; label: string } | null>(null);
-
+}) {
+  const month = date.slice(0, 7);
+  const weeks = useMemo(() => chunkWeeks(getCalendarDays(month)), [month]);
+  const [hover, setHover] = useState<string | null>(null);
+  const { height, width } = useWindowDimensions();
+  const cellHeight = height < 680 || weeks.length > 5 ? 50 : width >= 600 ? 72 : 57;
   return (
-    <View style={styles.calendar} testID="calendar-grid">
-      <View style={styles.weekRow}>
-        {WEEKDAYS.map((day, dayIndex) => (
-          <Text key={day} style={[styles.weekday, dayIndex >= 5 && styles.weekdayWeekend]}>
-            {day}
-          </Text>
+    <View testID="calendar-grid">
+      <View style={styles.week}>
+        {weekdays.map((day, i) => (
+          <Text key={day} style={[styles.weekday, i > 4 && styles.weekend]}>{day}</Text>
         ))}
       </View>
-      <View style={styles.weeks}>
-        {weeks.map((week, weekIndex) => (
-          <View key={`week-${weekIndex}`} style={styles.daysRow}>
-            {week.map((day, dayIndex) => {
-              if (!day) {
-                return <View key={`empty-${weekIndex}-${dayIndex}`} style={[styles.dayCell, styles.dayCellEmpty]} />;
-              }
-
-              const date = `${month}-${String(day).padStart(2, '0')}`;
-              const today = date === TODAY;
-              const employeesOnShift = getShiftEmployeesByDate(state, date);
-              const dayOff = getDayOffInfo(date);
-              const dayNote = state.dayNotes.find((note) => note.date === date && note.comment.trim());
-              const tooltipParts = [
-                employeesOnShift.length
-                  ? `На смене: ${employeesOnShift.map((employee) => employee.name).join(', ')}`
-                  : '',
-                dayOff?.label ?? '',
-                dayNote ? `Комментарий: ${dayNote.comment}` : '',
-              ].filter(Boolean);
-
-              return (
-                <Pressable
-                  key={date}
-                  style={[
-                    styles.dayCell,
-                    dayOff && styles.dayCellOff,
-                    dayOff?.holiday && styles.dayCellHoliday,
-                    hoveredDay?.date === date && styles.dayCellTooltipOpen,
-                  ]}
-                  onPress={() => onSelect(date)}
-                  onHoverIn={() => {
-                    if (tooltipParts.length) {
-                      setHoveredDay({ date, label: tooltipParts.join('\n') });
-                    }
-                  }}
-                  onHoverOut={() => setHoveredDay(null)}
-                  testID={`day-${day}`}
-                >
-                  <View
-                    style={[
-                      styles.dayNumberBadge,
-                      today && styles.dayNumberBadgeToday,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.dayText,
-                        dayOff && styles.dayTextOff,
-                        dayOff?.holiday && styles.dayTextHoliday,
-                        today && styles.dayTextToday,
-                      ]}
-                    >
-                      {day}
-                    </Text>
-                    {dayNote ? <View style={styles.dayNoteUnderline} testID={`day-note-${day}`} /> : null}
+      {weeks.map((week, row) => (
+        <View key={row} style={[styles.week, styles.line, { zIndex: weeks.length - row }]}>
+          {week.map((day, i) => {
+            if (day === null) return <View key={i} style={ui.grow} />;
+            const iso = `${month}-${String(day).padStart(2, '0')}`;
+            const selected = iso === date;
+            const off = getDayOffInfo(iso);
+            const note = index.notes.get(iso);
+            const ids = index.onDate.get(iso);
+            const people = ids ? employees.filter(employee => ids.has(employee.id)) : [];
+            const detail = [
+              people.length ? 'На смене: ' + people.map(e => e.name).join(', ') : '',
+              off?.label, note && 'Комментарий: ' + note,
+            ].filter(Boolean).join('\n');
+            return (
+              <Pressable key={iso} accessibilityRole="button" accessibilityState={{ selected }}
+                accessibilityLabel={[dayTitle(iso), iso === today && 'Сегодня', detail].filter(Boolean).join('. ')}
+                testID={`day-${day}`} onPress={() => { setHover(null); onSelect(iso); }}
+                onHoverIn={() => setHover(iso)} onHoverOut={() => setHover(null)}
+                style={({ pressed }) => [
+                  styles.cell, { minHeight: cellHeight }, selected && styles.selected,
+                  (pressed || hover === iso) && !selected && styles.hover, hover === iso && { zIndex: 2 },
+                ]}>
+                <View style={[styles.number, today === iso && styles.today]}>
+                  <Text maxFontSizeMultiplier={1.15} style={[
+                    styles.day, off && styles.weekend, selected && styles.selectedText,
+                    iso === today && styles.white,
+                  ]}>{day}</Text>
+                </View>
+                {note ? <View testID={`day-note-${day}`} style={styles.marker} /> : null}
+                {people.length > 0 && (
+                  <View testID={`day-employees-${day}`} style={styles.avatars}>
+                    {people.slice(0, people.length > 2 ? 1 : 2).map(employee => (
+                      <EmployeeAvatar key={employee.id} employee={employee} size={17} />
+                    ))}
+                    {people.length > 2 && <Text allowFontScaling={false} style={styles.more}>+{people.length - 1}</Text>}
                   </View>
-                  {employeesOnShift.length > 0 ? (
-                    <View style={styles.dayDots} testID={`day-employees-${day}`}>
-                      {employeesOnShift.slice(0, 3).map((employee) => (
-                        <EmployeeAvatar
-                          key={employee.id}
-                          name={employee.name}
-                          color={employee.color}
-                          size="tiny"
-                        />
-                      ))}
-                    </View>
-                  ) : null}
-                  {hoveredDay?.date === date ? (
-                    <View
-                      style={[
-                        styles.dayTooltip,
-                        dayIndex <= 1
-                          ? styles.dayTooltipLeft
-                          : dayIndex >= 5
-                            ? styles.dayTooltipRight
-                            : styles.dayTooltipCenter,
-                      ]}
-                      pointerEvents="none"
-                      testID={`day-tooltip-${day}`}
-                    >
-                      <Text style={styles.dayTooltipText} numberOfLines={5}>
-                        {hoveredDay.label}
-                      </Text>
-                    </View>
-                  ) : null}
-                </Pressable>
-              );
-            })}
-          </View>
-        ))}
-      </View>
+                )}
+                {hover === iso && detail ? (
+                  <View pointerEvents="none" testID={`day-tooltip-${day}`} style={[
+                    styles.tooltip, i < 2 ? { left: 0 } : i > 4 ? { right: 0 } : { left: '50%', marginLeft: -90 },
+                  ]}>
+                    <Text style={[ui.caption, styles.white]} numberOfLines={5}>{detail}</Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </View>
+      ))}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
-  calendar: {
-    gap: 10,
-  },
-  weekRow: {
-    flexDirection: 'row',
-  },
-  weekday: {
-    fontFamily: appFont,
-    flex: 1,
-    color: colors.muted,
-    textAlign: 'center',
-    fontSize: 14,
-    lineHeight: 18,
-    fontWeight: '700',
-  },
-  weekdayWeekend: {
-    color: colors.weekendText,
-  },
-  weeks: {
-    gap: 6,
-  },
-  daysRow: {
-    flexDirection: 'row',
-    gap: 3,
-  },
-  dayCell: {
-    flex: 1,
-    minWidth: 0,
-    height: 52,
-    borderRadius: 12,
-    backgroundColor: 'transparent',
-    alignItems: 'center',
-    justifyContent: 'flex-start',
-    gap: 2,
-    paddingHorizontal: 2,
-    paddingTop: 2,
-    position: 'relative',
-    overflow: 'hidden',
-  },
-  dayCellTooltipOpen: {
-    overflow: 'visible',
-    zIndex: 20,
-  },
-  dayNoteUnderline: {
-    position: 'absolute',
-    bottom: 2,
-    width: 15,
-    height: 2,
-    borderRadius: 1,
-    backgroundColor: '#dc2626',
-  },
-  dayCellEmpty: {
-    backgroundColor: 'transparent',
-  },
-  dayCellOff: {
-    backgroundColor: 'transparent',
-  },
-  dayCellHoliday: {
-    backgroundColor: 'transparent',
-  },
-  dayNumberBadge: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
-  },
-  dayNumberBadgeToday: {
-    borderWidth: 2,
-    borderColor: colors.text,
-    backgroundColor: 'transparent',
-  },
-  dayText: {
-    fontFamily: appFont,
-    color: colors.text,
-    fontSize: 19,
-    lineHeight: 24,
-    fontWeight: '900',
-  },
-  dayTextOff: {
-    color: colors.weekendText,
-  },
-  dayTextHoliday: {
-    color: colors.holidayText,
-  },
-  dayTextToday: {
-    color: colors.text,
-  },
-  dayDots: {
-    width: '100%',
-    minHeight: 16,
-    alignItems: 'flex-start',
-    justifyContent: 'center',
-    flexDirection: 'row',
-    overflow: 'hidden',
-    gap: 1,
-  },
-  dayTooltip: {
-    position: 'absolute',
-    bottom: 42,
-    width: 180,
-    zIndex: 30,
-    borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-  },
-  dayTooltipLeft: {
-    left: 0,
-  },
-  dayTooltipCenter: {
-    left: '50%',
-    transform: [{ translateX: -90 }],
-  },
-  dayTooltipRight: {
-    right: 0,
-  },
-  dayTooltipText: {
-    fontFamily: appFont,
-    color: colors.text,
-    fontSize: 10,
-    lineHeight: 12,
-    textAlign: 'center',
-    fontWeight: '700',
-  },
+  week: { flexDirection: 'row' },
+  line: { borderTopWidth: 1, borderColor: colors.faint },
+  weekday: { ...ui.caption, flex: 1, textAlign: 'center', paddingVertical: 7, fontWeight: '600' },
+  cell: { flex: 1, alignItems: 'center', justifyContent: 'flex-start', paddingTop: 3, paddingBottom: 3, gap: 2, borderRadius: 12 },
+  number: { height: 25, minWidth: 27, alignItems: 'center', justifyContent: 'center', borderRadius: 9 },
+  day: { fontWeight: '600', color: colors.ink, fontSize: 15, includeFontPadding: false },
+  weekend: { color: colors.coral },
+  selected: { backgroundColor: colors.mint },
+  selectedText: { color: colors.deep, fontWeight: '700' },
+  today: { backgroundColor: colors.green },
+  white: { color: colors.paper },
+  hover: { backgroundColor: colors.faint },
+  marker: { position: 'absolute', width: 6, height: 6, right: 3, top: 4, backgroundColor: '#F59D25', borderRadius: 3 },
+  avatars: { flexDirection: 'row', gap: 2, alignItems: 'center' },
+  more: { color: colors.ink, fontSize: 10, fontWeight: '600' },
+  tooltip: { position: 'absolute', top: '95%', backgroundColor: colors.ink, width: 180, padding: 10, borderRadius: 12 },
 });

@@ -1,61 +1,41 @@
 # pvz-android
 
-Minimal mobile schedule and payroll app for one PVZ.
+Приложение на Expo SDK 56 для расписания и расчётов одного ПВЗ. Работает на Android и в браузере. Для первого подключения нужен код команды.
 
-Production preview: https://pvz-android.vercel.app
+## Экраны
 
-## What is inside
+- **График** открывается первым. Нажмите на дату, чтобы назначить или снять сотрудника со смены и оставить комментарий. Кнопка «Сегодня» возвращает к текущей дате.
+- **Выплаты** показывают долг по пункту на сегодня. Нажмите на сотрудника, чтобы посмотреть историю по месяцам, добавить выплату или удержание и исправить запись.
+- **Команда** содержит ставки, количество смен и архив. Новая ставка по умолчанию действует с сегодняшнего дня. При выборе уже существующей даты приложение предупреждает о замене ставки.
+- **Настройки** позволяют изменить цвета сотрудников и сохранить или восстановить резервную копию. Перед подтверждением восстановления проверьте название и состав копии. Восстановление заменяет данные всего пункта, сервер сохраняет предыдущий снимок в той же транзакции.
 
-- Main screen is the work calendar.
-- Add 2-3 employees with a daily rate.
-- Tap an employee on a selected day to mark or remove a worked shift.
-- Salary formula: `worked shifts in the selected month * daily rate - already paid`.
-- Data is stored in Neon Postgres through Vercel API functions. No auth yet.
+Долг считается за весь период по сегодняшний день. Сумма для каждого сотрудника равна начальному сальдо плюс начисления за смены за вычетом выплат и удержаний. Сальдо на начало дня исключает более ранние операции. Ставка зависит от даты и дня недели, при общей смене каждый получает свою долю. В итог пункта входят положительные остатки всех сотрудников, включая архив. Переплата одному человеку не уменьшает долг другому.
 
-## Environment
+## Структура клиента
 
-Create `.env.local` for local Vercel/API work:
+- `src/AppRoot.tsx` управляет сеансом и навигацией. Формы и история открываются только на соответствующем экране в `src/screens`.
+- `src/workspace` отвечает за загрузку, запись, состояние сети и отмену удаления. Запросы выполняются по одному. При потере ответа на запись обновите данные и проверьте результат перед повторной отправкой.
+- `src/domain` содержит правила расчёта и формат резервных копий. Клиент строит индекс смен и выплат один раз на снимок данных и использует его для календаря и расчётов.
+- `src/components` и `src/ui` содержат общие элементы интерфейса, стили и форматирование.
+- `api` обслуживает запросы через Vercel и Neon Postgres. Ключ сеанса — `pvz.workspaceToken` в SecureStore на Android или localStorage в браузере.
 
-```bash
-DATABASE_URL=postgresql://user:password@host/database?sslmode=require
-```
+## Запуск и проверка
 
-For Expo Go or Android builds that call a deployed backend, set:
+Используйте Node.js 24 и npm. Для локальной работы с сервером задайте `DATABASE_URL` и `PVZ_INVITE_CODE` в окружении Vercel. Веб-клиент по умолчанию обращается к API на том же домене. Для разработки укажите адрес тестового сервера в `EXPO_PUBLIC_API_BASE_URL`. Без этой переменной нативный клиент использует https://pvz-android.vercel.app.
 
-```bash
-EXPO_PUBLIC_API_BASE_URL=https://your-vercel-preview-or-prod-url
-```
-
-The native app defaults to `https://pvz-android.vercel.app` when this variable is not set.
-The deployed API needs `DATABASE_URL` in Vercel before it can store schedule data.
-
-## Commands
-
-```bash
-npm install
-npm run typecheck
-npm run lint
-npm run test
-npm run test:e2e
-npm run build
-```
-
-For local Android preview:
-
-```bash
+```sh
+npm ci
 npm run android
-```
-
-For web preview:
-
-```bash
 npm run web
 ```
 
-## Recovery note
+Для автоматических проверок доступ к рабочей базе не нужен. Интеграционные тесты используют PGlite в памяти, Playwright подменяет ответы API.
 
-Production is intentionally restored from `main` without owner-login or invite blocking.
+```sh
+npm run check
+npx playwright install chromium
+npm run test:e2e
+npx expo export --platform android --output-dir dist-android
+```
 
-## Deploy note
-
-Manual deploy trigger for employee color storage and day comment marker.
+Для системного Chromium можно задать `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. Команда экспорта Android проверяет сборку пакета JavaScript для Hermes. Инструкции по выпуску APK и AAB находятся в [RUSTORE.md](RUSTORE.md).

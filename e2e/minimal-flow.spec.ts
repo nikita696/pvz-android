@@ -88,7 +88,7 @@ test('pwa install metadata and service worker are available', async ({ page, req
   const serviceWorkerResponse = await request.get('/sw.js');
   expect(serviceWorkerResponse.ok()).toBe(true);
   const serviceWorker = await serviceWorkerResponse.text();
-  expect(serviceWorker).toContain("const CACHE_NAME = 'pvz-android-shell-v3'");
+  expect(serviceWorker).toContain("const CACHE_NAME = 'pvz-android-shell-v4'");
   expect(serviceWorker).toContain("request.mode === 'navigate'");
 
   const registration = await page.evaluate(async () => {
@@ -213,6 +213,7 @@ test('invite code connects to the private PVZ workspace', async ({ page }) => {
   finishInviteRequest();
 
   await expect(page.getByText(LOCATION)).toBeVisible();
+  await page.getByTestId('tab-team').click();
   await page.getByTestId('open-employees').click();
   await expect(page.getByTestId('employee-name')).toBeVisible();
   await expect(page.getByTestId('employee-rate')).toBeVisible();
@@ -220,23 +221,16 @@ test('invite code connects to the private PVZ workspace', async ({ page }) => {
   await expect(page.getByTestId(`archive-employee-${NICK}`)).toHaveCount(0);
   await page.getByTestId('close-employees').click();
 
-  const employeeOverview = page.getByTestId('employee-overview-block');
-  const employeeArchive = page.getByTestId('employee-archive-panel');
-  await expect(employeeOverview).toBeVisible();
-  await expect(employeeArchive).toBeVisible();
-  await expect(employeeOverview.getByTestId(`archive-employee-${NICK}`)).toBeVisible();
-
-  const overviewBox = await employeeOverview.boundingBox();
-  const archiveBox = await employeeArchive.boundingBox();
-  expect(overviewBox).not.toBeNull();
-  expect(archiveBox).not.toBeNull();
-  expect(archiveBox!.x).toBeGreaterThanOrEqual(overviewBox!.x);
-  expect(archiveBox!.x + archiveBox!.width).toBeLessThanOrEqual(overviewBox!.x + overviewBox!.width + 1);
-  expect(archiveBox!.y).toBeGreaterThan(overviewBox!.y);
+  // Each employee has a single expandable row, including archive controls.
+  await expect(page.getByTestId(`team-employee-${NICK}`)).toHaveCount(1);
+  await page.getByTestId(`team-employee-${NICK}`).click();
+  const archive = page.getByTestId(`archive-employee-${NICK}`);
+  await expect(archive).toBeInViewport();
   await page.reload();
   await expect(page.getByText(LOCATION)).toBeVisible();
-  await expect(page.getByTestId('employee-archive-panel')).toBeVisible();
-  await expect(page.getByTestId(`archive-employee-${NICK}`)).toBeVisible();
+  await page.getByTestId('tab-team').click();
+  await page.getByTestId(`team-employee-${NICK}`).click();
+  await expect(archive).toBeVisible();
 });
 
 test('minimal schedule and salary flow renders', async ({ page }) => {
@@ -527,7 +521,7 @@ test('minimal schedule and salary flow renders', async ({ page }) => {
   await page.goto('/');
 
   await expect(page.getByText(LOCATION)).toBeVisible();
-  await expect(page.getByTestId('sync-status')).toContainText('Данные синхронизированы');
+  await expect(page.getByTestId('sync-status')).toContainText('Синхронизировано');
   await expect(page.getByText('\u041c\u0430\u0439 2026')).toBeVisible();
   await expect(page.getByText('\u0423\u0434\u043e\u0431\u043d\u044b\u0439 \u0442\u0440\u0435\u043a\u0435\u0440 \u0441\u043c\u0435\u043d \u0438 \u0432\u044b\u043f\u043b\u0430\u0442')).toHaveCount(0);
   await expect(page.getByTestId('day-31').getByText('\u0410', { exact: true })).toBeVisible();
@@ -546,30 +540,29 @@ test('minimal schedule and salary flow renders', async ({ page }) => {
     shiftDayBox!.y + shiftDayBox!.height,
   );
   await expect(page.getByText(`2 000 ${RUBLE}`).first()).toBeVisible();
-  await expect(page.getByTestId('toggle-selected-day-employees')).toBeVisible();
+  await expect(page.getByTestId('selected-date')).toBeVisible();
 
-  await expect(page.getByText('31.05.2026', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('31 мая, воскресенье', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '\u041f\u0440\u0435\u0434\u044b\u0434\u0443\u0449\u0438\u0439 \u043c\u0435\u0441\u044f\u0446' }).click();
   await expect(page.getByText('\u0410\u043f\u0440\u0435\u043b\u044c 2026', { exact: true })).toBeVisible();
-  await expect(page.getByText('01.04.2026', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 апреля, среда', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '\u0421\u043b\u0435\u0434\u0443\u044e\u0449\u0438\u0439 \u043c\u0435\u0441\u044f\u0446' }).click();
   await expect(page.getByText('\u041c\u0430\u0439 2026', { exact: true })).toBeVisible();
-  await expect(page.getByText('31.05.2026', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('31 мая, воскресенье', { exact: true })).toBeVisible();
 
-  await page.getByTestId('toggle-selected-day-employees').click();
-  await expect(page.getByTestId(`toggle-selected-day-employee-${ANNA}`)).toBeVisible();
-  await page.getByTestId(`toggle-selected-day-employee-${ANNA}`).click();
-  await expect(page.getByText('\u0421\u043c\u0435\u043d', { exact: true })).toBeVisible();
-  await expect(page.getByText('\u0412 \u044d\u0442\u043e\u043c \u043c\u0435\u0441\u044f\u0446\u0435', { exact: true })).toBeVisible();
+  await page.getByTestId('tab-team').click();
+  await page.getByTestId(`team-employee-${ANNA}`).click();
+  await expect(page.getByText('Май 2026', { exact: true })).toBeVisible();
   await expect(page.getByText('1 \u0438\u0437 1', { exact: true })).toBeVisible();
   await expect(page.getByText('\u0417\u0430 \u0432\u0441\u0451 \u0432\u0440\u0435\u043c\u044f', { exact: true })).toBeVisible();
   await expect(page.getByText('1 \u0441\u043c\u0435\u043d\u0430', { exact: true })).toBeVisible();
-  await expect(page.getByText('\u0422\u0440\u0443\u0434\u043e\u0443\u0441\u0442\u0440\u043e\u0439\u0441\u0442\u0432\u043e', { exact: true })).toBeVisible();
+  await expect(page.getByText('Первая смена', { exact: true })).toBeVisible();
   await expect(page.getByText('31.05.2026', { exact: true }).first()).toBeVisible();
 
+  await page.getByTestId('tab-schedule').click();
   await page.getByTestId('day-31').click();
   await expect(page.getByTestId('open-day-note')).toBeVisible();
-  await expect(page.getByText('замена · опоздание · прогул · больничный')).toBeVisible();
+  await expect(page.getByText('Добавить комментарий')).toBeVisible();
   await page.getByTestId('open-day-note').click();
   await page.getByTestId('day-note-comment').fill(DAY_NOTE);
   await page.getByTestId('save-day-note').click();
@@ -593,6 +586,7 @@ test('minimal schedule and salary flow renders', async ({ page }) => {
 
   await expect(page.getByText(UPDATED_LOCATION)).toBeVisible();
 
+  await page.getByTestId('open-balance').click();
   await page.getByTestId('open-payment').click();
   await page.getByTestId('payment-amount').fill('300');
   await page.getByTestId('save-payment').click();
@@ -605,7 +599,7 @@ test('minimal schedule and salary flow renders', async ({ page }) => {
 
   await expect.poll(() => addPaymentRequestCount).toBe(1);
   await expect(page.getByText(`1 700 ${RUBLE}`).first()).toBeVisible();
-  await expect(page.getByText(`\u0423\u0434\u0435\u0440\u0436\u0430\u043d\u043e 300 ${RUBLE}`)).toBeVisible();
+  await expect(page.getByTestId(`open-payment-history-${ANNA}`)).toContainText('Удержано300 ₽');
 
   await page.getByTestId(`open-payment-history-${ANNA}`).click();
   await expect(page.getByText('\u041c\u0430\u0439 2026 \u0433.')).toBeVisible();
@@ -615,7 +609,7 @@ test('minimal schedule and salary flow renders', async ({ page }) => {
   await page.getByTestId('edit-payment-date').fill('29.05.2026');
   await page.getByTestId('edit-payment-amount').fill('0');
   await page.getByTestId('save-edit-payment').click();
-  await expect(page.getByText('Укажи положительную сумму целыми рублями.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Укажите положительную сумму целыми рублями.', { exact: true })).toBeVisible();
   await page.getByTestId('edit-payment-amount').fill('200');
   await page.getByTestId('edit-payment-comment').fill('\u0448\u0442\u0440\u0430\u0444 \u0438\u0441\u043f\u0440.');
   await page.getByTestId('save-edit-payment').click();
@@ -637,22 +631,29 @@ test('minimal schedule and salary flow renders', async ({ page }) => {
 
   await expect(page.getByText(`2 000 ${RUBLE}`).first()).toBeVisible();
 
+  await page.getByTestId('tab-schedule').click();
   await page.getByTestId('day-31').click();
   await expect(page.getByTestId(`assign-employee-${ANNA}`)).toBeVisible();
   await page.getByTestId('close-assignment').click();
 
+  await page.getByTestId('tab-team').click();
   await page.getByTestId('open-employees').click();
   await page.getByTestId('employee-name').fill(IRA);
   await page.getByTestId('employee-rate').fill('3000');
+  await page.getByTestId('employee-weekend-rate').fill('3000');
   await page.getByTestId('save-employee').click();
 
   await expect(page.getByText(IRA).first()).toBeVisible();
-  await expect(page.getByText(`5 000 ${RUBLE}`).first()).toBeVisible();
+  // Sunday is now shared. Anna gets 1250 − 500, Ira gets 1500.
+  await page.getByTestId('tab-payments').click();
+  await expect(page.getByTestId('total-due')).toHaveText('2 250 ₽');
+  await page.getByTestId('tab-team').click();
 
   await page.getByTestId('open-employees').click();
   await expect(page.getByText(`Для владельца ПВЗ можно указать 0 ${RUBLE}.`, { exact: true })).toBeVisible();
   await page.getByTestId('employee-name').fill(OWNER);
   await page.getByTestId('employee-rate').fill('0');
+  await page.getByTestId('employee-weekend-rate').fill('0');
   await page.getByTestId('save-employee').click();
   await expect.poll(() => serverState.employees.find((employee) => employee.name === OWNER)?.dailyRate).toBe(0);
   await expect(page.getByText(OWNER).first()).toBeVisible();
@@ -660,8 +661,10 @@ test('minimal schedule and salary flow renders', async ({ page }) => {
   await page.getByTestId('open-employees').click();
   await expect(page.getByTestId('employee-name')).toBeVisible();
   await page.getByTestId('close-employees').click();
-  await expect(page.getByTestId('employee-archive-panel')).toBeVisible();
+  await page.getByTestId(`team-employee-${IRA}`).click();
   await page.getByTestId(`archive-employee-${IRA}`).click();
+  await expect(page.getByTestId('employee-archive-panel')).toBeVisible();
+  await page.getByTestId(`delete-archived-employee-${IRA}`).click();
   await expect(page.getByTestId(`delete-archived-employee-${IRA}`)).toBeVisible();
   await expect(page.getByText('Смен: 1', { exact: true })).toBeVisible();
   await expect(page.getByText('Выплат и удержаний: 0', { exact: true })).toBeVisible();
@@ -677,13 +680,15 @@ test('minimal schedule and salary flow renders', async ({ page }) => {
   await expect(page.getByTestId('employee-undo-banner')).toContainText(`${IRA} возвращён`);
   await expect(page.getByTestId('employee-archive-panel')).toBeVisible();
   await expect(page.getByTestId(`delete-archived-employee-${IRA}`)).toBeVisible();
-  await expect(page.getByText(`2 000 ${RUBLE}`).first()).toBeVisible();
+  await page.getByTestId('tab-payments').click();
+  await expect(page.getByTestId('total-due')).toHaveText('2 250 ₽');
+  await expect(page.getByText('Включая архив · 1 500 ₽')).toBeVisible();
   await expect(page.getByText('\u0421\u043e\u0445\u0440\u0430\u043d\u044f\u044e', { exact: true })).toHaveCount(0);
 
   await page.context().setOffline(true);
   await expect(page.getByTestId('sync-status')).toContainText('Нет сети');
   await page.context().setOffline(false);
-  await expect(page.getByTestId('sync-status')).toContainText('Данные синхронизированы');
+  await expect(page.getByTestId('sync-status')).toContainText('Синхронизировано');
 
   await page.getByTestId('open-settings').click();
   await expect(page.getByText('\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438', { exact: true })).toBeVisible();
@@ -751,7 +756,7 @@ test('minimal schedule and salary flow renders', async ({ page }) => {
   expect(serverState.location.name).toBe('\u041f\u0412\u0417 \u0438\u0437 \u043a\u043e\u043f\u0438\u0438');
 });
 
-test('real September 21 payroll snapshot shows 5500 ₽ in the salary UI', async ({ page }) => {
+test('truncated September fixture displays ledger credit separately from other employees’ due', async ({ page }) => {
   await page.addInitScript(() => {
     const fixedNow = '2026-09-21T12:00:00.000Z';
     const RealDate = Date;
@@ -832,9 +837,15 @@ test('real September 21 payroll snapshot shows 5500 ₽ in the salary UI', async
 
   await page.goto('/');
   await expect(page.getByText(LOCATION)).toBeVisible();
-  await expect(page.getByText('Остаток к выплате')).toBeVisible();
-  await expect(page.getByText(`5 500 ${RUBLE}`, { exact: true }).first()).toBeVisible();
-  await expect(page.getByText(NICK, { exact: true }).first()).toBeVisible();
-  await expect(page.getByText('2 смен · начислено 5 500 ₽ − 0 ₽', { exact: true })).toBeVisible();
-  await expect(page.getByText('К выплате').first()).toBeVisible();
+  // Same truncated fixture as payroll-snapshot.characterization.test.ts.
+  // This describes the inputs, not a claim about the actual workspace.
+  await page.getByTestId('tab-payments').click();
+  const nick = page.getByTestId(`open-payment-history-${NICK}`);
+  await expect(nick.getByText('13 смен')).toBeVisible();
+  await expect(nick.getByText('34 500 ₽')).toBeVisible();
+  await expect(nick.getByText('41 500 ₽')).toBeVisible();
+  await expect(nick.getByText('Переплата')).toBeVisible();
+  await expect(nick.getByText('7 000 ₽')).toBeVisible();
+  // Sasha's 5 early shifts at 2500 + Thu/Fri at 3000 + Sat at 2500.
+  await expect(page.getByTestId('total-due')).toHaveText('21 000 ₽');
 });
