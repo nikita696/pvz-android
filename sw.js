@@ -2,9 +2,9 @@
 
 // Postbuild pins each shell to the JS file referenced by that exact HTML.
 const PREFIX = 'pvz-android-shell-';
-const CACHE_NAME = PREFIX + 'v5-afa88d0c5f370523';
+const CACHE_NAME = PREFIX + 'v5-a169640245b2b15d';
 const root = self.registration.scope;
-const entry = new URL('_expo/static/js/web/index-91157514bbc4c70715aac430139bf2b2.js', root).href;
+const entry = new URL('_expo/static/js/web/index-56e4545e984911132267fc5afe7301fe.js', root).href;
 const assets = [entry, ...['manifest.json', 'pwa-icon-192.png', 'pwa-icon-512.png', 'favicon.ico']
   .map(path => new URL(path, root).href)];
 
@@ -12,11 +12,11 @@ self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
     const page = await fetch(root, { cache: 'reload' });
-    if (!page.ok || !(await page.clone().text()).includes('_expo/static/js/web/index-91157514bbc4c70715aac430139bf2b2.js')) {
+    if (!page.ok || !(await page.clone().text()).includes('_expo/static/js/web/index-56e4545e984911132267fc5afe7301fe.js')) {
       throw new Error('Deployment changed during install');
     }
     await cache.addAll(assets.map(url => new Request(url, {
-      integrity: url === entry ? 'sha384-tEMkSCr6X2ecbtZPetM26zxdgj4B0sDCyaooEjjR3/dEBGgV1VHI6Fj75Jv6e1kz' : '',
+      integrity: url === entry ? 'sha384-A1nv54iFiS7GSIP7u2sBgpmiiM81cX/wv6KzQHam7z7gu6phedfiuw+arLcGsxfh' : '',
     })));
     await cache.put(root, page);
     await self.skipWaiting();
