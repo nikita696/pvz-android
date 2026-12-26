@@ -37,12 +37,11 @@
     <!-- The root element for your Expo app. -->
     <div id="root"></div>
     <script>
-      window.__PVZ_WEB_VERSION__ = 'pvz-team-20260930';
 
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', function () {
           navigator.serviceWorker
-            .register('/sw.js')
+            .register('/sw.js', { updateViaCache: 'none' })
             .catch(function (error) {
               console.warn('Service worker registration failed:', error);
             });

@@ -1,61 +1,45 @@
-/* global caches, fetch, self, URL */
+/* global caches, fetch, self, URL, Request */
 
-const CACHE_NAME = 'pvz-android-shell-v4';
-const PRECACHE_ASSETS = ['/manifest.json', '/pwa-icon-192.png', '/pwa-icon-512.png'];
+// Postbuild pins each shell to the JS file referenced by that exact HTML.
+const PREFIX = 'pvz-android-shell-';
+const CACHE_NAME = PREFIX + 'v5-__REVISION__';
+const root = self.registration.scope;
+const entry = new URL('__ENTRY__', root).href;
+const assets = [entry, ...['manifest.json', 'pwa-icon-192.png', 'pwa-icon-512.png', 'favicon.ico']
+  .map(path => new URL(path, root).href)];
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_ASSETS)).then(() => self.skipWaiting()),
-  );
-});
-
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
-      .then(() => self.clients.claim()),
-  );
-});
-
-self.addEventListener('fetch', (event) => {
-  const { request } = event;
-  const url = new URL(request.url);
-
-  if (request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
-    return;
-  }
-
-  if (request.mode === 'navigate') {
-    event.respondWith(fetchAndCache(request).catch(() => caches.match(request)));
-    return;
-  }
-
-  if (url.pathname.startsWith('/_expo/static/')) {
-    // Always prefer the current deployment for JavaScript/assets. Fall back to
-    // the cache only when the network is unavailable, so a deployed fix cannot
-    // stay hidden behind a stale PWA asset cache.
-    event.respondWith(fetchAndCache(request).catch(() => caches.match(request)));
-    return;
-  }
-
-  event.respondWith(
-    fetchAndCache(request).catch((error) => caches.match(request).then((cachedResponse) => cachedResponse ?? Promise.reject(error))),
-  );
-});
-
-function fetchAndCache(request) {
-  return fetch(request).then((networkResponse) => {
-    if (!networkResponse || networkResponse.status !== 200) {
-      return networkResponse;
+self.addEventListener('install', event => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    const page = await fetch(root, { cache: 'reload' });
+    if (!page.ok || !(await page.clone().text()).includes('__ENTRY__')) {
+      throw new Error('Deployment changed during install');
     }
+    await cache.addAll(assets.map(url => new Request(url, {
+      integrity: url === entry ? '__INTEGRITY__' : '',
+    })));
+    await cache.put(root, page);
+    await self.skipWaiting();
+  })());
+});
 
-    const responseCopy = networkResponse.clone();
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(key => key.startsWith(PREFIX) && key !== CACHE_NAME)
+      .map(key => caches.delete(key)));
+    await self.clients.claim();
+  })());
+});
 
-    caches.open(CACHE_NAME).then((cache) => {
-      cache.put(request, responseCopy);
-    });
-
-    return networkResponse;
-  });
-}
+self.addEventListener('fetch', event => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  url.search = '';
+  const navigation = request.mode === 'navigate' && (url.href === root || url.href === root + 'index.html');
+  // Precise allowlist. Neither API responses nor user input enter Cache Storage.
+  if (!navigation && !assets.includes(url.href)) return;
+  const key = navigation ? root : url.href;
+  event.respondWith(caches.open(CACHE_NAME).then(async cache => (await cache.match(key)) || fetch(request)));
+});

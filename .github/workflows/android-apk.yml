@@ -108,7 +108,16 @@ jobs:
 
       - name: Build APK
         working-directory: android
-        run: ./gradlew assembleRelease --stacktrace --info --no-daemon --console=plain
+        run: |
+          ./gradlew assembleRelease --stacktrace --no-daemon --console=plain
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: pvz-android-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
 
       - name: Build AAB
         working-directory: android
@@ -131,13 +140,6 @@ jobs:
             "$ANDROID_KEY_ALIAS"
           jarsigner -verify -certs "$AAB"
           keytool -printcert -jarfile "$AAB" | grep "CN=PVZ Android Upload"
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: pvz-android-apk
-          path: android/app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
 
       - name: Upload AAB package
         uses: actions/upload-artifact@v4

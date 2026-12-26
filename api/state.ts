@@ -25,6 +25,8 @@ import {
   updateEmployeeColor,
   updateEmployeeRates,
 } from './_db';
+import { Conflict, synchronize } from './_sync';
+import type { Operation } from '../src/domain/offline';
 import { EMPLOYEE_COLOR_PALETTE, type ApiAction } from '../src/domain/types';
 import { InvalidBackupError } from '../src/domain/backup';
 import { isPaymentKind, isValidIsoDate, isValidPaymentAmount } from '../src/domain/paymentValidation';
@@ -45,7 +47,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const body = readAction(req.body);
-    await applyAction(workspaceId, body);
+    if (body?.action === 'sync') await synchronize(workspaceId, body);
+    else await applyAction(workspaceId, body);
     res.status(200).json(await getState(workspaceId));
   } catch (error) {
     if (error instanceof MissingDatabaseUrlError) {
@@ -58,6 +61,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     if (error instanceof UnauthorizedError) {
       res.status(401).json({ error: 'UNAUTHORIZED' });
+      return;
+    }
+
+    if (error instanceof Conflict) {
+      res.status(409).json({ error: 'SYNC_CONFLICT' });
       return;
     }
 
@@ -80,7 +88,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 }
 
-function readAction(body: unknown): ApiAction {
+function readAction(body: unknown): ApiAction | Operation {
   if (typeof body === 'string') {
     return JSON.parse(body) as ApiAction;
   }

@@ -94,13 +94,10 @@ function Workspace({ state, connection }: { state: AppState; connection: Connect
       <View style={styles.shell}>
         <Header name={state.location.name} connection={connection}
           onOpen={next => { clearError(); setEditor(next); }} />
-        {connection.session.status === 'ready' && !!connection.session.savedAt && (
-          <View style={styles.cached} testID="cached-snapshot" accessibilityLiveRegion="polite">
-            <Text style={ui.caption}>Только просмотр · Данные на {new Date(connection.session.savedAt).toLocaleString('ru-RU', {
-              day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
-            })}</Text>
-          </View>
-        )}
+        {connection.conflict && <SyncConflict connection={connection} />}
+        {!!connection.notice && <View accessibilityLiveRegion="polite" testID="synced">
+          <Notice tone="success" text={connection.notice} />
+        </View>}
         {!!error && !editor && <Notice text={error} />}
         <ScrollView key={tab} style={ui.grow} contentContainerStyle={[styles.page, width < 360 && styles.narrow]}
           keyboardShouldPersistTaps="handled">
@@ -138,12 +135,34 @@ function Workspace({ state, connection }: { state: AppState; connection: Connect
   );
 }
 
+function SyncConflict({ connection }: { connection: Connection }) {
+  const [confirm, setConfirm] = useState(false);
+  if (connection.session.status !== 'ready') return null;
+  const change = connection.session.pending[0]?.change;
+  if (!change) return null;
+  const detail = 'paidAt' in change ? change.paidAt + ' · ' + change.amount + ' ₽'
+    : 'date' in change ? change.date : 'name' in change ? change.name : 'Данные сотрудника';
+  return (
+    <View style={styles.cached}>
+      <Text style={ui.label}>{confirm ? 'Удалить это локальное изменение?' : 'Конфликт с сервером'} · {detail}</Text>
+      <View style={ui.row}>
+        <Pressable accessibilityRole="button" disabled={connection.busy} style={{ paddingVertical: 12 }}
+          onPress={() => confirm ? connection.discardConflict() : setConfirm(true)}>
+          <Text style={{ color: colors.danger }}>{confirm ? 'Да, оставить серверную версию' : 'Оставить версию сервера'}</Text>
+        </Pressable>
+        {confirm && <Pressable accessibilityRole="button" onPress={() => setConfirm(false)}><Text>Назад</Text></Pressable>}
+      </View>
+    </View>
+  );
+}
+
 function Header({ name, connection, onOpen }: {
   name: string; connection: Connection; onOpen: (editor: 'location' | 'settings') => void;
 }) {
   const { offline, busy, refresh, needsRefresh } = connection;
-  const label = offline ? 'Нет сети' : busy ? 'Синхронизация…' : needsRefresh ? 'Обновите данные' : 'Синхронизировано';
-  const dot = offline ? colors.amber : needsRefresh ? colors.danger : colors.green;
+  const label = connection.pending ? (busy ? 'Отправляем…' : 'На устройстве · Не отправлено ' + connection.pending)
+    : connection.cached ? 'Локальная копия' : offline ? 'Нет сети' : busy ? 'Синхронизация…' : needsRefresh ? 'Обновите данные' : 'Синхронизировано';
+  const dot = offline || connection.pending || connection.cached ? colors.amber : needsRefresh ? colors.danger : colors.green;
   return (
     <View style={styles.header}>
       <Pressable accessibilityRole="button" accessibilityLabel={`Изменить название ПВЗ · ${name}`}

@@ -377,3 +377,45 @@ describe('api/_db на PGlite (волна B: openings)', () => {
     expect(day(restored.openings?.[0]?.asOf)).toBe('2026-11-23');
   }, 60_000);
 });
+
+it('offline queue commits once per workspace, preserves concurrent changes and never resurrects deleted payments', async () => {
+  const { synchronize } = await import('./_sync');
+  const { operation, preview } = await import('../src/domain/offline');
+  const w = 'queued';
+  await seedWorkspace(w);
+  let state = await db.getState(w);
+  async function sync(change: import('../src/domain/offline').LocalAction) {
+    const op = operation(state, change, crypto.randomUUID());
+    await synchronize(w, op);
+    await synchronize(w, op);
+    state = preview(state, op);
+    return op;
+  }
+  const { id: employeeId } = await sync({ action:'addEmployee', name:'Лена', weekdayRate:2000, weekendRate:2400 });
+  const date = '2026-06-18';
+  await sync({ action:'toggleShift', employeeId, date });
+  await sync({ action:'saveDayNote', date, comment:'проверка' });
+  const pay = await sync({ action:'addPayment', employeeId, amount:500, paidAt:date });
+  const stale = operation(state, { action:'updatePayment', employeeId, id:pay.id, amount:50, paidAt:date }, crypto.randomUUID());
+  await sync({ action:'updatePayment', employeeId, id:pay.id, amount:750, paidAt:date });
+  await expect(synchronize(w,stale)).rejects.toThrow();
+  await sync({ action:'updateEmployeeColor', employeeId, color:'#2563eb' });
+  await sync({ action:'updateEmployeeRates', employeeId, effectiveFrom:date, weekdayRate:2300, weekendRate:2600 });
+  await sync({ action:'updateEmployeeRates', employeeId, effectiveFrom:date, weekdayRate:2500, weekendRate:2800 });
+  await sync({ action:'setOpeningBalance', employeeId, asOf:date, amount:150 });
+  await sync({ action:'setOpeningBalance', employeeId, asOf:date, amount:250 });
+  await sync({ action:'clearOpeningBalance', employeeId });
+  await sync({ action:'updateLocation', name:'Тест' });
+  const result = await db.getState(w);
+  expect(result.payments).toEqual(state.payments);
+  expect(result.shifts).toEqual(state.shifts);
+  expect(result.employees[0].rateHistory).toEqual(state.employees[0].rateHistory);
+  await db.deletePayment(w,pay.id,employeeId,'offline-delete-123');
+  await synchronize(w,pay);
+  await sync({ action:'saveDayNote',date,comment:'обновлено' });
+  await sync({ action:'saveDayNote',date,comment:'' });
+  await sync({ action:'toggleShift',employeeId,date });
+  await sync({ action:'archiveEmployee',employeeId });
+  await sync({ action:'restoreArchivedEmployee',employeeId });
+  expect(await db.getState(w)).toMatchObject({payments:[],shifts:[],openings:[],dayNotes:[]});
+}, 30000);

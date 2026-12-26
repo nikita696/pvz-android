@@ -70,7 +70,7 @@ export class PaymentUndoUnavailableError extends Error {
   }
 }
 
-function getSql() {
+export function getSql() {
   const databaseUrl = process.env.DATABASE_URL;
 
   if (!databaseUrl) {
@@ -93,6 +93,13 @@ export async function ensureSchema() {
       id text primary key,
       name text not null,
       created_at timestamptz not null default now()
+    )
+  `;
+  await sql`
+    create table if not exists workspace_receipts (
+      workspace_id text not null references workspaces(id) on delete cascade,
+      operation_id text not null,
+      primary key (workspace_id, operation_id)
     )
   `;
   await sql`

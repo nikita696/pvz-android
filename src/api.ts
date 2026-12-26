@@ -1,3 +1,4 @@
+import type { Operation } from './domain/offline';
 import { Platform } from 'react-native';
 
 import type { ApiAction, AppState } from './domain/types';
@@ -25,7 +26,7 @@ export async function fetchState(token: string): Promise<AppState> {
   return readState(unwrap(await api.read(getAuthHeaders(token))) as AppState);
 }
 
-export async function sendAction(token: string, action: ApiAction): Promise<AppState> {
+export async function sendAction(token: string, action: ApiAction | Operation): Promise<AppState> {
   return readState(unwrap(await api.post('/api/state', action, getAuthHeaders(token))) as AppState);
 }
 

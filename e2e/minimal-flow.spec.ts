@@ -88,7 +88,8 @@ test('pwa install metadata and service worker are available', async ({ page, req
   const serviceWorkerResponse = await request.get('/sw.js');
   expect(serviceWorkerResponse.ok()).toBe(true);
   const serviceWorker = await serviceWorkerResponse.text();
-  expect(serviceWorker).toContain("const CACHE_NAME = 'pvz-android-shell-v4'");
+  expect(serviceWorker).toContain("const CACHE_NAME = PREFIX + 'v5-");
+  expect(serviceWorker).not.toContain('__ENTRY__');
   expect(serviceWorker).toContain("request.mode === 'navigate'");
 
   const registration = await page.evaluate(async () => {

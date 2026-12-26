@@ -1,6 +1,6 @@
 {
   "name": "pvz-android",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "main": "index.ts",
   "dependencies": {
     "@expo/metro-runtime": "~56.0.18",
