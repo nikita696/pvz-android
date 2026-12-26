@@ -35,8 +35,24 @@
     <!-- Use static rendering with Expo Router to support running without JavaScript. -->
     <noscript>Для работы приложения нужно включить JavaScript.</noscript>
     <!-- The root element for your Expo app. -->
-    <div id="root"></div>
+    <div id="root">
+      <div id="slow-start" hidden style="margin:auto;max-width:320px;padding:24px;font:16px/1.45 system-ui;color:#183128">
+        <strong>ПВЗ долго загружается</strong>
+        <p>Можно открыть другой адрес. На нём понадобится код команды. Неотправленные изменения останутся в этом браузере на текущем адресе.</p>
+        <a id="alternate" style="display:inline-block;padding:13px 20px;background:#146348;color:white;border-radius:14px;text-decoration:none"
+           href="https://nikita696.github.io/pvz-android/" rel="noreferrer">Открыть запасной адрес</a>
+      </div>
+    </div>
     <script>
+
+      setTimeout(function () {
+        const panel = document.getElementById('slow-start');
+        if (!panel) return;
+        if (location.hostname === 'nikita696.github.io') {
+          document.getElementById('alternate').href = 'https://pvz-android.vercel.app/';
+        }
+        panel.hidden = false;
+      }, 4500);
 
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', function () {

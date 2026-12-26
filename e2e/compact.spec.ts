@@ -38,7 +38,7 @@ for (const [width, height] of [[320, 568], [360, 640], [390, 844]]) {
       const req = route.request();
       expect(req.headers().authorization).toBe('Bearer existing-session');
       if (req.method() === 'POST') {
-        const action = req.postDataJSON();
+        const action = req.postDataJSON().change;
         expect(action).toEqual({ action: 'toggleShift', employeeId: '1', date: today });
         shifts = shifts.length === 1 ? [...shifts, { id: 's2', employeeId: '1', date: today }] : state.shifts;
       }
@@ -105,16 +105,18 @@ test('failed bootstrap keeps the session, retry loads data and 401 returns to th
   expect(await page.evaluate(k => localStorage.getItem(k), key)).toBeNull();
 });
 
-test('a lost write response requires a read before another payment', async ({ page }) => {
-  let writes = 0;
+test('a lost confirmation reuses the original payment UUID after a reload', async ({ page }) => {
+  const ids: string[] = [];
   const payments: AppState['payments'] = [];
   await page.route('**/api/state', async route => {
     if (route.request().method() === 'POST') {
-      writes++;
-      const action = route.request().postDataJSON() as ApiAction;
-      expect(action).toMatchObject({ action: 'addPayment', employeeId: '0', amount: 500, paidAt: today });
-      payments.push({ id: 'p', employeeId: '0', amount: 500, paidAt: today, kind: 'payment', comment: '' });
-      return route.abort('failed');
+      const op = route.request().postDataJSON();
+      expect(op.change).toMatchObject({ action: 'addPayment', employeeId: '0', amount: 500, paidAt: today });
+      ids.push(op.id);
+      if (!payments.length) {
+        payments.push({ id: op.id, employeeId: '0', amount: 500, paidAt: today, kind: 'payment', comment: '' });
+        return route.abort('failed');
+      }
     }
     await route.fulfill({ json: { ...state, payments } });
   });
@@ -124,14 +126,46 @@ test('a lost write response requires a read before another payment', async ({ pa
   await page.getByTestId('payment-employee-Ольга').tap();
   await page.getByTestId('payment-amount').fill('500');
   await page.getByTestId('save-payment').tap();
-  await expect(page.getByTestId('save-payment')).toBeDisabled();
-  await expect(page.getByTestId('payment-amount')).toHaveValue('500');
-  await page.getByTestId('close-payment').tap();
-  await expect(page.getByText(/Нет подтверждения/)).toBeVisible();
-  await expect(page.getByTestId('total-due')).toHaveText('2 500 ₽');
-  await page.getByTestId('refresh').tap();
+  await expect(page.getByTestId('sync-status')).toContainText('Не отправлено 1');
   await expect(page.getByTestId('total-due')).toHaveText('2 000 ₽');
-  expect(writes).toBe(1);
+  await page.reload();
+  await expect(page.getByTestId('synced')).toBeVisible();
+  await expect(page.getByTestId('total-due')).toHaveText('2 000 ₽');
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toBeTruthy();
+  expect(ids[0]).toBe(ids[1]);
+});
+
+test('offline cold launch preserves edits and syncs on reconnection', async ({ page, context }) => {
+  let disconnected = false;
+  const writes: ApiAction[] = [];
+  await page.route('**/api/state', async route => {
+    if (disconnected) return route.abort('internetdisconnected');
+    if (route.request().method() === 'POST') writes.push(route.request().postDataJSON().change);
+    return route.fulfill({ json: { ...state, shifts: writes.length
+      ? [...state.shifts, {id:'extra',employeeId:'1',date:today}] : state.shifts } });
+  });
+  await page.goto('/');
+  await expect(page.getByTestId('sync-status')).toContainText('Синхронизировано');
+  await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+  disconnected = true;
+  await context.setOffline(true);
+  await page.reload();
+  await page.getByTestId('day-16').tap();
+  await page.getByTestId('assign-employee-Лиза').tap();
+  await expect(page.getByTestId('sync-status')).toContainText('Не отправлено 1');
+  const encrypted = await page.evaluate(() => localStorage.getItem('pvz.snapshot.v1'));
+  expect(encrypted).toBeTruthy();
+  expect(encrypted).not.toContain('Лиза');
+  await page.reload();
+  await expect(page.getByTestId('day-16').getByLabel('Сотрудник Лиза')).toBeVisible();
+  expect(writes).toEqual([]);
+  disconnected = false;
+  await context.setOffline(false);
+  await expect(page.getByTestId('synced')).toBeVisible();
+  expect(writes).toEqual([{ action:'toggleShift', employeeId:'1', date:today }]);
+  await expect(page.getByTestId('sync-status')).toContainText('Синхронизировано');
 });
 
 test('an incomplete response never replaces a valid snapshot', async ({ page }) => {
@@ -153,7 +187,7 @@ test('an incomplete response never replaces a valid snapshot', async ({ page }) 
 test('rates default to today, invalid dates and empty amounts cannot overwrite history', async ({ page }) => {
   const actions: ApiAction[] = [];
   await page.route('**/api/state', route => {
-    if (route.request().method() === 'POST') actions.push(route.request().postDataJSON());
+    if (route.request().method() === 'POST') actions.push(route.request().postDataJSON().change);
     return route.fulfill({ json: state });
   });
   await page.goto('/');

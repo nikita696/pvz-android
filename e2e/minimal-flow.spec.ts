@@ -309,7 +309,8 @@ test('minimal schedule and salary flow renders', async ({ page }) => {
       return;
     }
 
-    const action = JSON.parse(request.postData() ?? '{}') as ApiAction;
+    const body = request.postDataJSON();
+    const action = (body.action === 'sync' ? body.change : body) as ApiAction;
 
     if (action.action === 'addEmployee') {
       const employeeId = `emp-${serverState.employees.length + 1}`;
